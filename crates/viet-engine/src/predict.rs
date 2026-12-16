@@ -187,6 +187,93 @@ const VI_BIGRAMS: &[(&str, &str)] = &[
     ("chi", "tiết"),
     ("tổng", "quan"),
     ("tóm", "tắt"),
+    // Mở rộng hội thoại & thao tác gõ/soạn thảo
+    ("bài", "viết"),
+    ("cách", "viết"),
+    ("viết", "nhanh"),
+    ("viết", "chữ"),
+    ("gõ", "nhanh"),
+    ("đoán", "từ"),
+    ("ngữ", "cảnh"),
+    ("bỏ", "qua"),
+    ("khó", "chịu"),
+    ("hoạt", "động"),
+    ("tuyệt", "vời"),
+    ("quan", "trọng"),
+    ("cần", "thiết"),
+    ("hợp", "lệ"),
+    ("tất", "cả"),
+    ("mới", "nhất"),
+    ("sử", "dụng"),
+    ("bắt", "đầu"),
+    ("kết", "thúc"),
+    ("tiếp", "tục"),
+    ("thay", "đổi"),
+    ("chuyển", "đổi"),
+    ("kỹ", "thuật"),
+    ("công", "nghệ"),
+    ("cấu", "trúc"),
+    ("hạ", "tầng"),
+    ("bảo", "trì"),
+    ("nâng", "cao"),
+    ("tùy", "biến"),
+    ("mở", "rộng"),
+    ("đặc", "biệt"),
+    ("nghiêm", "trọng"),
+    ("phù", "hợp"),
+    ("đơn", "giản"),
+    ("phức", "tạp"),
+    ("nhẹ", "nhàng"),
+    ("mượt", "mà"),
+    ("rõ", "ràng"),
+    ("bình", "thường"),
+    ("sẵn", "sàng"),
+    ("bôi", "đen"),
+    ("xuống", "dòng"),
+    ("chính", "sách"),
+    ("nguyên", "tắc"),
+    ("kinh", "nghiệm"),
+    ("hiệu", "quả"),
+    ("rất", "nhiều"),
+    ("nhất", "định"),
+    ("giải", "thích"),
+    ("xác", "định"),
+    ("thiết", "lập"),
+    ("cài", "lại"),
+    ("khởi", "tạo"),
+    ("biên", "dịch"),
+    ("đóng", "gói"),
+    ("phát", "hành"),
+];
+
+/// High-confidence Vietnamese fast-typing non-words (including structurally valid phonology non-words
+/// like `viếc` -> `viết` or missing-coda slips) repaired when opt-in `smart_predict` is enabled.
+const VI_NONWORD_TYPOS: &[(&str, &str)] = &[
+    ("viếc", "viết"),
+    ("raát", "rất"),
+    ("hoạc", "hoặc"),
+    ("đươc", "được"),
+    ("khôg", "không"),
+    ("ngườ", "người"),
+    ("trườg", "trường"),
+    ("tiếg", "tiếng"),
+    ("nhữg", "những"),
+    ("chíh", "chính"),
+    ("thàh", "thành"),
+    ("chươg", "chương"),
+    ("phươg", "phương"),
+    ("thườg", "thường"),
+    ("khoảg", "khoảng"),
+    ("tườg", "tường"),
+    ("tưởg", "tưởng"),
+    ("hiệ", "hiện"),
+    ("điệ", "điện"),
+    ("biế", "biết"),
+    ("nhấ", "nhất"),
+    ("thiế", "thiết"),
+    ("tiệ", "tiện"),
+    ("chuyệ", "chuyện"),
+    ("rấ", "rất"),
 ];
 
 const VI_FREQ_SYLLABLES: &[&str] = &[
@@ -433,7 +520,6 @@ const EN_TECH_DICT: &[&str] = &[
     "shortcut",
     "hotkey",
     "predict",
-    "context",
     "engine",
     "compiler",
     "library",
@@ -445,6 +531,79 @@ const EN_TECH_DICT: &[&str] = &[
     "sha256",
     "certificate",
     "signature",
+    "everyone",
+    "everything",
+    "everybody",
+    "everywhere",
+    "someone",
+    "something",
+    "anyone",
+    "anything",
+    "nothing",
+    "nobody",
+    "welcome",
+    "morning",
+    "evening",
+    "friend",
+    "friends",
+    "happy",
+    "awesome",
+    "amazing",
+    "perfect",
+    "actually",
+    "probably",
+    "definitely",
+    "understand",
+    "remember",
+    "believe",
+    "different",
+    "important",
+    "possible",
+    "available",
+    "developer",
+    "computer",
+    "receive",
+    "separate",
+    "several",
+    "together",
+    "tomorrow",
+    "yesterday",
+    "schedule",
+    "calendar",
+    "customer",
+    "product",
+    "quality",
+    "experience",
+    "community",
+    "comment",
+    "continue",
+    "complete",
+    "confirm",
+    "cancel",
+    "general",
+    "personal",
+    "original",
+    "national",
+    "forever",
+    "however",
+    "therefore",
+    "decide",
+    "deliver",
+    "discover",
+    "device",
+    "element",
+    "component",
+    "reference",
+    "favorite",
+    "finish",
+    "follow",
+    "meeting",
+    "office",
+    "company",
+    "money",
+    "music",
+    "video",
+    "photo",
 ];
 
 pub fn damerau_levenshtein_is_1(a: &str, b: &str) -> bool {
@@ -632,6 +791,18 @@ pub fn predict_vi_missing_letter(word: &str, modern_orthography: bool) -> Option
     Some(apply_case_pattern(word, &aligned))
 }
 
+pub fn predict_vi_nonword_typo(word: &str, modern_orthography: bool) -> Option<String> {
+    if word.is_empty() || word.chars().any(|c| !c.is_alphabetic()) {
+        return None;
+    }
+    let cur_norm = canonical_vi_lookup(word);
+    let (_, target) = VI_NONWORD_TYPOS
+        .iter()
+        .find(|&&(typo, _)| typo == cur_norm)?;
+    let aligned = adjust_orthography(target, modern_orthography);
+    Some(apply_case_pattern(word, &aligned))
+}
+
 pub fn predict_en_typo(raw: &str) -> Option<String> {
     if raw.len() < 5 || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
@@ -710,8 +881,30 @@ mod tests {
     }
 
     #[test]
+    fn vi_nonword_typo_fixes_viec_raat_hoac_and_preserves_case() {
+        assert_eq!(
+            predict_vi_nonword_typo("viếc", false).as_deref(),
+            Some("viết")
+        );
+        assert_eq!(
+            predict_vi_nonword_typo("Viếc", false).as_deref(),
+            Some("Viết")
+        );
+        assert_eq!(
+            predict_vi_nonword_typo("raát", false).as_deref(),
+            Some("rất")
+        );
+        assert_eq!(
+            predict_vi_nonword_typo("hoạc", false).as_deref(),
+            Some("hoặc")
+        );
+        assert_eq!(predict_vi_nonword_typo("viết", false), None);
+    }
+
+    #[test]
     fn en_fuzzy_typo_fixes_unikley_and_preserves_case() {
         assert_eq!(predict_en_typo("unikley").as_deref(), Some("unikey"));
+        assert_eq!(predict_en_typo("evryone").as_deref(), Some("everyone"));
         assert_eq!(predict_en_typo("Unikley").as_deref(), Some("Unikey"));
         assert_eq!(predict_en_typo("UNIKLEY").as_deref(), Some("UNIKEY"));
         assert_eq!(predict_en_typo("githbu").as_deref(), Some("github"));

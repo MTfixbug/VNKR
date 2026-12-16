@@ -1,4 +1,4 @@
-# Tài liệu Kỹ thuật VNKR (`1.7.0`)
+# Tài liệu Kỹ thuật VNKR (`1.7.1`)
 
 Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
 
@@ -159,22 +159,23 @@ VNKR/
 | `diagnostic_log` | `bool` | `false` | Ghi log chẩn đoán cục bộ tại `%LOCALAPPDATA%\VNKR\diagnostic.log` (`MAX_LOG_BYTES = 1_048_576`) |
 | `show_underline` | `bool` | `false` | `false`: ẩn nét gạch dưới khi đang gõ; `true`: hiện gạch dưới TSF chuẩn |
 | `auto_check_update` | `bool` | `true` | Tự kiểm tra bản cập nhật mới từ GitHub Releases và hỏi qua thông báo Windows 11 |
-| `smart_predict` | `bool` | `false` | Bật đoán từ & sửa lỗi thiếu chữ theo ngữ cảnh câu tiếng Việt và từ điển Anh/Tech |
+| `smart_predict` | `bool` | `false` | Bật đoán từ & sửa lỗi theo ngữ cảnh câu tiếng Việt và từ điển Anh/Tech |
+| `skipped_version` | `string` | `""` | Phiên bản GitHub Release người dùng chọn bỏ qua thông báo cập nhật |
 | `[per_app]` | `Table<exe, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên `.exe` (vd `code.exe = "En"`) |
 | `[per_site]` | `Table<host, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên miền trình duyệt (vd `github.com = "En"`) |
 | `[macros]` | `Table<key, value>` | `{}` | Bảng từ gõ tắt (hỗ trợ đa dòng `\n` và đường dẫn Windows) |
 
 ### 5.2 Tệp cài đặt & Khóa Registry
-- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_7_0.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
+- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_7_1.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
 - **Registry:**
-  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_7_0.dll` (`ThreadingModel = Apartment`).
+  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_7_1.dll` (`ThreadingModel = Apartment`).
   - `HKLM\SOFTWARE\Microsoft\CTF\TIP\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` → LanguageProfile `0x0000042A` (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}`) và các TSF categories.
   - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VNKR` → metadata cài đặt và gỡ cài đặt trong Settings Windows.
   - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`VNKR`) → tự khởi động khay hệ thống khi bật `auto_start`.
 
 ---
 
-## 6. Build, Kiểm thử & Checksum bản `1.7.0`
+## 6. Build, Kiểm thử & Checksum bản `1.7.1`
 
 ```powershell
 . .\scripts\env.ps1
@@ -184,20 +185,20 @@ cargo test --release -p viet-engine --test bench_15_criteria -- --nocapture
 .\scripts\build-installer.ps1
 ```
 
-- **Kết quả kiểm thử (`1.7.0`):** `96 passed; 0 failed` (`viet-config`: 22, `viet-engine` unit: 18, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `v1_7_smart_predict`: 3, `viet-setup`: 4, `viet-tray`: 8, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
+- **Kết quả kiểm thử (`1.7.1`):** `100 passed; 0 failed` (`viet-config`: 23, `viet-engine` unit: 20, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `v1_7_smart_predict`: 4, `viet-setup`: 4, `viet-tray`: 8, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
 - **Bảo mật & giới hạn đọc cấu hình:** `MAX_CONFIG_BYTES = 262_144` (256 KB), `sha256_hex` FIPS 180-4 bắt buộc đối chiếu `SHA256SUMS.txt` khi tự cập nhật qua WinHTTP (TLS 1.2/1.3, tải vào `%LOCALAPPDATA%\VNKR\updates`), `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 
-| Tệp (`1.7.0`) | Kích thước | SHA256 |
+| Tệp (`1.7.1`) | Kích thước | SHA256 |
 |---|---|---|
-| `dist\VNKR-Setup.exe` | `1,992,704 bytes` (`1.9 MB`) | `46F3EF7BDED0FC0EE50DF91948F4939A14A0A94AED3D701185C969E1A31E2C6B` |
-| `vnkr_tsf_1_7_0.dll` | `563,712 bytes` | `E90AE4A2E6C28F27E10351965DD040163226F3114778AAE6480E603FA722BF59` |
-| `vnkr-tray.exe` | `636,928 bytes` | `80B43B817AD89312EAF652EA570304A143DE64AC3D7B38EF203849E4D86885D9` |
+| `dist\VNKR-Setup.exe` | `2,013,184 bytes` (`1.92 MB`) | `413E559E77C329EDB32A8660AE1747A26280364913923886036ED37605359A3F` |
+| `vnkr_tsf_1_7_1.dll` | `579,584 bytes` | `2CCB55171040CB52FAE1D83A0A1B06A1A9BACE5BE9AFB75272305C6DA7C08061` |
+| `vnkr-tray.exe` | `641,536 bytes` | `EE31B17ACFFE8CAA8A87B0E212F5F241229BD93E473161DBBA4DEBBBD56F9433` |
 
 ---
 
 ## 7. Lịch sử phiên bản
 
-- **1.7.0:** Bổ sung module đoán từ & sửa lỗi thiếu ký tự theo ngữ cảnh VN/EN (`predict.rs`, `smart_predict` tùy chọn tắt mặc định); sửa phím nóng `Alt + Z` / ``Alt + ` `` bằng TSF `PreserveKey` (`OnPreservedKey`) + `KF_ALTDOWN`; siết bảo mật chống backdoor/DLL hijacking (`SHA256SUMS.txt` mandatory verification, TLS 1.2/1.3, URL pinning `MTfixbug/VNKR`, thư mục cập nhật riêng tư, `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, giới hạn `MAX_CONFIG_BYTES = 256 KB`).
+- **1.7.1:** Chặn mũ `â/ê/ô` và nét gạch `đ` nhảy qua phụ âm không phải tiếng Việt (`everyone` không bị biến thành `êvêryon`, `decide`/`download` giữ nguyên từ khi gõ trực tiếp); sửa gõ nhanh lặp 3 nguyên âm và đảo cặp nguyên âm (`raaast` → `rất`, `khooong` → `không`, `haocwj` → `hoặc`); mở rộng `smart_predict` (`viếc` → `viết`, từ điển/bigram VN + Anh); thêm tùy chọn bỏ qua phiên bản cập nhật (`skipped_version`); siết `replay_key` giữ nguyên trạng thái `Ctrl` khi đang giữ phím trên `Ctrl+A`.
 - **1.6.6:** Sửa triệt để lỗi `Ctrl+A` + phím tắt/điều hướng trong `viet-tsf` (tránh commit sớm trong `OnTestKeyDown` trên phím modifier, giữ `Ctrl+<key>`/`Delete`/`Enter`/điều hướng để commit đồng bộ trong `OnKeyDown` rồi phát lại phím, thêm cờ `suppress_recompose` ngăn tái dựng từ cũ sau thao tác xóa/cắt); bổ sung kiểm tra cập nhật tự động từ GitHub Releases qua WinHTTP kèm thông báo Windows 11 và hỏi xác nhận trước khi tải cài.
 - **1.6.5:** Sửa lỗi nhấn `Enter` khi đang gõ dở chưa bấm `Space` trên Zalo/Electron/Chromium làm xuống dòng hoặc nhảy con trỏ về đầu đoạn (`OnTestKeyDown` giữ `VK_RETURN`, commit đồng bộ xong phát lại `SendInput`, bỏ qua `SetText`/`set_caret_at_end` thừa khi chuỗi trong composition đã khớp).
 - **1.6.3:** Sửa lỗi nhấn `Ctrl+A` rồi `Backspace`/`Delete` khi chưa bấm `Space` chỉ xóa 1 ký tự cuối; thêm `HasNonEmptySelectionSession`, sửa cờ `RequestEditSession` và bảo toàn vùng chọn khi kết thúc composition.

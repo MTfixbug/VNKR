@@ -37,8 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, IsDialogMessageW,
     KillTimer, LoadIconW, LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO,
-    IDI_APPLICATION, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, MSG,
+    IDCANCEL, IDI_APPLICATION, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNOCANCEL, MF_SEPARATOR, MF_STRING, MSG,
     MSGFLT_ALLOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND,
     WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
@@ -55,6 +55,7 @@ const ID_MENU_OPEN_DIR: usize = 2002;
 const ID_MENU_EXIT: usize = 2003;
 const ID_MENU_CHECK_UPDATE: usize = 2004;
 const ID_MENU_INSTALL_UPDATE: usize = 2005;
+const ID_MENU_SKIP_UPDATE: usize = 2006;
 
 const TIMER_RESET_RELOAD_EVENT: usize = 3001;
 const TIMER_UPDATE_INITIAL: usize = 3002;
@@ -274,9 +275,9 @@ fn update_tray_icon(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_M
         ..Default::default()
     };
     let tip = if mode_vi {
-        "VNKR 1.7.0 — Tiếng Việt (Telex)"
+        "VNKR 1.7.1 — Tiếng Việt (Telex)"
     } else {
-        "VNKR 1.7.0 — English"
+        "VNKR 1.7.1 — English"
     };
     copy_wide_slice(&mut nid.szTip, tip);
     unsafe {
@@ -364,6 +365,23 @@ fn start_update_check(hwnd: HWND, manual: bool) {
     });
 }
 
+fn skip_pending_update() {
+    let ver_opt = PENDING_UPDATE
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take().map(|i| i.version));
+    let Some(ver) = ver_opt else {
+        return;
+    };
+    if let Ok(mut guard) = LAST_NOTIFIED_VERSION.lock() {
+        *guard = None;
+    }
+    let mut cfg = AppConfig::load_or_create_default();
+    cfg.skipped_version = ver;
+    let _ = cfg.save_to(&viet_config::config_path());
+    signal_config_reload();
+}
+
 fn prompt_and_install_update(hwnd: HWND) {
     let info_opt = PENDING_UPDATE.lock().ok().and_then(|g| g.clone());
     let Some(info) = info_opt else {
@@ -371,16 +389,23 @@ fn prompt_and_install_update(hwnd: HWND) {
     };
 
     let msg = format!(
-        "Đã có phiên bản VNKR mới (v{}).\nPhiên bản hiện tại: v{}\n\nBạn có muốn tải và cài đặt bản mới ngay không?",
-        info.version,
-        env!("CARGO_PKG_VERSION")
+        "Đã có phiên bản VNKR mới (v{ver}).\nPhiên bản hiện tại: v{cur}\n\n\
+         • Yes: Tải và cài đặt ngay\n\
+         • No: Nhắc lại sau\n\
+         • Cancel: Bỏ qua phiên bản v{ver} này",
+        ver = info.version,
+        cur = env!("CARGO_PKG_VERSION"),
     );
     let choice = show_msgbox(
         hwnd,
         "VNKR — Cập nhật phần mềm",
         &msg,
-        MB_YESNO.0 | MB_ICONQUESTION.0,
+        MB_YESNOCANCEL.0 | MB_ICONQUESTION.0,
     );
+    if choice == IDCANCEL.0 {
+        skip_pending_update();
+        return;
+    }
     if choice != IDYES.0 {
         return;
     }
@@ -440,6 +465,9 @@ fn show_context_menu(hwnd: HWND) {
     let m_update_ready = pending_ver
         .as_ref()
         .map(|v| to_wide_nul(&format!("Cập nhật lên v{v}...")));
+    let m_skip_update = pending_ver
+        .as_ref()
+        .map(|v| to_wide_nul(&format!("Bỏ qua phiên bản v{v}")));
     let m_settings = to_wide_nul("Cài đặt VNKR...");
     let m_check_update = to_wide_nul("Kiểm tra cập nhật...");
     let m_dir = to_wide_nul("Mở thư mục cấu hình && Log");
@@ -453,6 +481,14 @@ fn show_context_menu(hwnd: HWND) {
                 ID_MENU_INSTALL_UPDATE,
                 PCWSTR(lbl_w.as_ptr()),
             );
+            if let Some(skip_w) = &m_skip_update {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    ID_MENU_SKIP_UPDATE,
+                    PCWSTR(skip_w.as_ptr()),
+                );
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
         let _ = AppendMenuW(menu, MF_STRING, ID_MENU_SETTINGS, PCWSTR(m_settings.as_ptr()));
@@ -517,6 +553,14 @@ unsafe extern "system" fn tray_wnd_proc(
                     .ok()
                     .and_then(|g| g.as_ref().map(|i| i.version.clone()))
                 {
+                    let skipped = AppConfig::load_or_create_default().skipped_version;
+                    if !skipped.trim().is_empty() && skipped.trim().eq_ignore_ascii_case(ver.trim())
+                    {
+                        if let Ok(mut guard) = PENDING_UPDATE.lock() {
+                            *guard = None;
+                        }
+                        return LRESULT(0);
+                    }
                     let already_notified = LAST_NOTIFIED_VERSION
                         .lock()
                         .ok()
@@ -578,6 +622,7 @@ unsafe extern "system" fn tray_wnd_proc(
             let id = wparam.0 & 0xFFFF;
             match id {
                 ID_MENU_INSTALL_UPDATE => prompt_and_install_update(hwnd),
+                ID_MENU_SKIP_UPDATE => skip_pending_update(),
                 ID_MENU_SETTINGS => {
                     let icon = HICON(WINDOW_ICON_HANDLE.load(Ordering::Relaxed) as *mut _);
                     settings_ui::show_settings_window(icon);

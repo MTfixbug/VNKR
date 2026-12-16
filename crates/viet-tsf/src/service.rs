@@ -363,13 +363,13 @@ fn replay_key(vk: u16, lparam: LPARAM, ensure_ctrl: bool) {
     } else {
         KEYBD_EVENT_FLAGS(0)
     };
-    let need_ctrl = ensure_ctrl
-        && !is_key_down_vk(VK_CONTROL.0 as i32)
-        && !is_key_down_vk(VK_LCONTROL.0 as i32)
-        && !is_key_down_vk(VK_RCONTROL.0 as i32);
+    let ctrl_already_down = is_key_down_vk(VK_CONTROL.0 as i32)
+        || is_key_down_vk(VK_LCONTROL.0 as i32)
+        || is_key_down_vk(VK_RCONTROL.0 as i32);
+    let wrap_ctrl = ensure_ctrl && !ctrl_already_down;
 
     let mut inputs = Vec::with_capacity(4);
-    if need_ctrl {
+    if wrap_ctrl {
         inputs.push(make_kbd_input(VK_CONTROL, 0x1D, KEYBD_EVENT_FLAGS(0)));
     }
     inputs.push(make_kbd_input(VIRTUAL_KEY(vk), scan_code, ext));
@@ -378,7 +378,7 @@ fn replay_key(vk: u16, lparam: LPARAM, ensure_ctrl: bool) {
         scan_code,
         ext | KEYEVENTF_KEYUP,
     ));
-    if need_ctrl {
+    if wrap_ctrl {
         inputs.push(make_kbd_input(VK_CONTROL, 0x1D, KEYEVENTF_KEYUP));
     }
 
@@ -837,7 +837,12 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
             }
 
             if ctrl_down && !alt_down && !win_down {
-                self.state.borrow_mut().suppress_recompose = true;
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.suppress_recompose = true;
+                    st.engine.clear_pending_undo();
+                    st.hotkey.reset();
+                }
                 return Ok(BOOL::from(should_eat_ctrl_shortcut(
                     ctrl_down, alt_down, win_down, vk, has_raw, has_comp,
                 )));
@@ -1002,6 +1007,11 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 } || self.comp_slot.borrow().is_some();
                 if has_raw_or_comp {
                     self.commit_current_if_any(pic, client_id);
+                    {
+                        let mut st = self.state.borrow_mut();
+                        st.engine.clear_pending_undo();
+                        st.hotkey.reset();
+                    }
                     replay_key(vk, lparam, true);
                     return Ok(TRUE);
                 }

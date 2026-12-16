@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 
 use phonology::{has_vietnamese_diacritic, is_teencode_word, is_valid_vietnamese};
 use shield::{
-    has_english_cluster, is_ambiguous_short_word, is_en_mode_protected_word,
-    is_english_context_function_word, is_it_keyword, is_it_structural_char, is_known_english_word,
-    is_structural_it_token,
+    has_english_cluster, has_post_vowel_non_vi_consonant, is_ambiguous_short_word,
+    is_en_mode_protected_word, is_english_context_function_word, is_it_keyword,
+    is_it_structural_char, is_known_english_word, is_structural_it_token,
 };
 use telex::{apply_telex_with_options, reconstruct_telex_from_unicode, TelexOptions};
 use typo::repair_fast_typo;
@@ -183,6 +183,8 @@ impl TelexEngine {
         false
     }
 
+    pub fn clear_pending_undo(&mut self) {}
+
     pub fn current_raw(&self) -> &str {
         &self.raw
     }
@@ -195,7 +197,10 @@ impl TelexEngine {
             return self.raw.clone();
         }
         let lower = self.raw.to_ascii_lowercase();
-        if is_it_keyword(&lower) {
+        if is_it_keyword(&lower)
+            || (is_known_english_word(&lower) && !is_ambiguous_short_word(&lower))
+            || has_post_vowel_non_vi_consonant(&lower, self.config.teencode)
+        {
             return self.raw.clone();
         }
         apply_telex_with_options(&self.raw, self.telex_opts()).text
@@ -503,6 +508,16 @@ impl TelexEngine {
             };
         }
 
+        if (is_known_english_word(&lower) && !is_ambiguous_short_word(&lower))
+            || has_post_vowel_non_vi_consonant(&lower, self.config.teencode)
+        {
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::RawPassThrough,
+            };
+        }
+
         let out = apply_telex_with_options(&self.raw, self.telex_opts());
         KeyAction::UpdateComposition {
             text: out.text,
@@ -577,13 +592,26 @@ impl TelexEngine {
                 ) {
                     return (predicted, None, CommitReason::TypoRepaired, 0);
                 }
+                if let Some(predicted) =
+                    predict::predict_vi_nonword_typo(&telex.text, self.config.modern_orthography)
+                {
+                    return (predicted, None, CommitReason::TypoRepaired, 0);
+                }
             }
             return (telex.text, None, CommitReason::Normal, 0);
         }
 
-        // Preserve deliberate Telex double/triple-key escapes (`aaa`->`aa`, `caff`->`caf`, `www`->`ww`, `ass`->`as`),
-        // unless it matches a known English word or cluster (`classes`, `coffee`, etc.).
-        if telex.escaped && !is_known_english_word(lower) && !has_english_cluster(lower) {
+        // Preserve genuine ASCII Telex double/triple-key escapes (`aaa`->`aa`, `caff`->`caf`, `www`->`ww`, `ass`->`as`),
+        // unless it matches an English word/cluster, carries a broken Vietnamese diacritic (`raaast`->`raát`),
+        // or forms a mid-word triple vowel inside a longer syllable (`khooong`->`không`).
+        let has_mid_word_triple = raw.len() >= 5
+            && (lower.contains("aaa") || lower.contains("eee") || lower.contains("ooo"));
+        if telex.escaped
+            && !has_vietnamese_diacritic(&telex.text)
+            && !has_mid_word_triple
+            && !is_known_english_word(lower)
+            && !has_english_cluster(lower)
+        {
             return (telex.text, None, CommitReason::Normal, 0);
         }
 
@@ -600,6 +628,11 @@ impl TelexEngine {
         }
 
         if self.config.smart_predict {
+            if let Some(predicted) =
+                predict::predict_vi_nonword_typo(&telex.text, self.config.modern_orthography)
+            {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
+            }
             if let Some(predicted) = predict::predict_vi_context_word(
                 self.recent_words.last().map(String::as_str),
                 &telex.text,

@@ -6,7 +6,7 @@
 
 **Bộ gõ tiếng Việt Telex cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
 
-[![Release](https://img.shields.io/badge/version-v1.7.0-C84B31)](https://github.com/MTfixbug/VNKR/releases)
+[![Release](https://img.shields.io/badge/version-v1.7.1-C84B31)](https://github.com/MTfixbug/VNKR/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](https://github.com/MTfixbug/VNKR)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](https://github.com/MTfixbug/VNKR)
 
@@ -36,13 +36,13 @@ Chỉ tải từ trang [Releases](https://github.com/MTfixbug/VNKR/releases) c�
 
 **Yêu cầu:** Windows 11 (64-bit). Cần quyền Administrator một lần để đăng ký bộ gõ vào hệ thống.
 
-**Kiểm tra file tải về (`v1.7.0`):**
+**Kiểm tra file tải về (`v1.7.1`):**
 
 ```powershell
 Get-FileHash .\VNKR-Setup.exe -Algorithm SHA256
 ```
 
-SHA256 chính thức của `VNKR-Setup.exe` (`v1.7.0`, `1,992,704 bytes`): `46F3EF7BDED0FC0EE50DF91948F4939A14A0A94AED3D701185C969E1A31E2C6B`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
+SHA256 chính thức của `VNKR-Setup.exe` (`v1.7.1`, `2,013,184 bytes`): `413E559E77C329EDB32A8660AE1747A26280364913923886036ED37605359A3F`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
 
 > **Windows SmartScreen cảnh báo "unknown publisher"?** File phát hành hiện chưa gắn chữ ký số. Sau khi đối chiếu mã băm khớp, chọn *More info*, rồi *Run anyway*.
 
@@ -127,10 +127,9 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 
 ### Sửa lỗi gõ nhanh
 
-- Đảo phụ âm cuối: `trườgn` ra `trường`, `miếgn` ra `miếng`.
-- Thiếu mũ `ê` trong cụm `ie`: `viecj` ra `việc`.
+- Đảo phụ âm cuối (`trườgn` → `trường`, `miếgn` → `miếng`), thiếu mũ `ê` (`viecj` → `việc`), gõ nhầm lặp 3 nguyên âm (`raaast` → `rất`, `khooong` → `không`), đảo cặp nguyên âm (`haocwj` → `hoặc`).
 - Sửa dấu từ đã chốt: `sữa`, Space, Backspace, `r` ra `sửa`.
-- **Đoán từ và sửa lỗi theo ngữ cảnh (tùy chọn tắt mặc định):** Khi bật **Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)** trong Cài đặt → Nâng cao, VNKR phân tích cụm 2 từ tiếng Việt và từ điển Anh/Tech để sửa chữ thiếu ký tự theo ngữ cảnh (`chìa hóa` → `chìa khóa`, `điện thọi` → `điện thoại`, `khôg` → `không`, `unikley` → `unikey`) mà vẫn giữ nguyên các cụm hợp lệ (`văn hóa`, `hóa học`).
+- **Đoán từ và sửa lỗi theo ngữ cảnh (tùy chọn tắt mặc định):** Khi bật **Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)** trong Cài đặt → Nâng cao, VNKR phân tích cụm 2 từ tiếng Việt, sửa lỗi gần âm/nhầm phím cuối (`viếc` → `viết`, `chìa hóa` → `chìa khóa`, `điện thọi` → `điện thoại`, `khôg` → `không`, `unikley` → `unikey`, `evryone` → `everyone`) mà vẫn giữ nguyên các cụm hợp lệ (`văn hóa`, `hóa học`).
 - Chỉ áp dụng khi kết quả sau sửa là âm tiết hoặc từ hợp lệ, không động vào từ đúng.
 
 ### Tiếng Anh và code
@@ -152,7 +151,7 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 - Chữ đang gõ không bị gạch chân theo mặc định. Bật lại trong Cài đặt, Nâng cao, **Hiện gạch dưới khi đang gõ**.
 - Khi bôi đen văn bản (`Ctrl + A` hoặc kéo chuột) rồi bấm `Backspace` giữa chừng một từ đang gõ, ứng dụng xóa toàn bộ vùng chọn thay vì chỉ một ký tự và không tự nối nhầm vào từ cũ khi gõ tiếp.
 - Khi đang ghép dở một từ và nhấn `Enter` trực tiếp trong ứng dụng chat (như Zalo), VNKR chốt sạch composition trước khi gửi phím `Enter` để không bị xuống dòng hoặc nhảy con trỏ về đầu.
-- Tự kiểm tra bản cập nhật mới từ GitHub Releases (có thể bật/tắt trong Cài đặt, Nâng cao): khi có bản mới, tray hiển thị thông báo Windows 11 và hỏi xác nhận trước khi tải và cài đặt tự động.
+- Tự kiểm tra bản cập nhật mới từ GitHub Releases (có thể bật/tắt trong Cài đặt, Nâng cao): khi có bản mới, tray hiển thị thông báo Windows 11 và hỏi **Yes** (Cài ngay) / **No** (Nhắc lại sau) / **Cancel** (Bỏ qua phiên bản này, lưu vào `skipped_version`).
 
 ### Phím tắt chuyển Anh và Việt
 
@@ -203,7 +202,7 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 | Chữ nhảy loạn, mất ký tự | Hai bộ gõ chạy cùng lúc | Thoát UniKey, EVKey và tắt khởi động cùng Windows của chúng |
 | Từ tiếng Anh bị thêm dấu | Từ không nằm trong danh sách bảo vệ | Bấm `Esc` trước khi gõ Space để lấy lại phím gốc. Với ứng dụng hoặc website gõ nhiều tiếng Anh, đặt `En` trong `[per_app]` hoặc `[per_site]` |
 | `w` đầu từ ra `ư` | Tùy chọn `w_to_u_horn` bật mặc định | Tắt trong Cài đặt, Nâng cao, **Gõ w đứng đầu ra ư** |
-| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_7_0.dll` |
+| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_7_1.dll` |
 | `Alt + Z` không đổi sang English | `NVIDIA App` hoặc phần mềm overlay khác đang chiếm tổ hợp `Alt + Z` toàn hệ thống | Đổi phím tắt overlay trong NVIDIA App, hoặc chọn `Ctrl + Shift` / ``Alt + ` `` trong Cài đặt |
 | Cần gửi log khi báo lỗi | | Bật Nâng cao, **Ghi log chẩn đoán**, tái hiện lỗi, rồi đính kèm `diagnostic.log` vào issue |
 

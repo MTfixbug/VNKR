@@ -86,6 +86,7 @@ pub struct AppConfig {
     pub show_underline: bool,
     pub auto_check_update: bool,
     pub smart_predict: bool,
+    pub skipped_version: String,
     pub per_app: BTreeMap<String, ConfigLang>,
     pub per_site: BTreeMap<String, ConfigLang>,
     pub macros: BTreeMap<String, String>,
@@ -109,6 +110,7 @@ impl Default for AppConfig {
             show_underline: false,
             auto_check_update: true,
             smart_predict: false,
+            skipped_version: String::new(),
             per_app: BTreeMap::new(),
             per_site: BTreeMap::new(),
             macros: BTreeMap::new(),
@@ -364,6 +366,11 @@ fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
         "show_underline" => set_bool(&mut cfg.show_underline, value),
         "auto_check_update" => set_bool(&mut cfg.auto_check_update, value),
         "smart_predict" => set_bool(&mut cfg.smart_predict, value),
+        "skipped_version" => {
+            if let Value::Str(s) = value {
+                cfg.skipped_version = s.trim().to_string();
+            }
+        }
         "pause_auto_secs" => {
             if let Value::Int(n) = value {
                 cfg.pause_auto_secs = n;
@@ -420,6 +427,11 @@ impl AppConfig {
         let _ = writeln!(out, "show_underline = {}", self.show_underline);
         let _ = writeln!(out, "auto_check_update = {}", self.auto_check_update);
         let _ = writeln!(out, "smart_predict = {}", self.smart_predict);
+        let _ = writeln!(
+            out,
+            "skipped_version = {}",
+            escape_toml_string(&self.skipped_version)
+        );
 
         out.push_str("\n[per_app]\n");
         for (key, lang) in &self.per_app {
@@ -1105,5 +1117,16 @@ vn = "Việt Nam"
 
         assert!(!rotated.exists());
         assert!(fs::metadata(&path).expect("log meta").len() > MAX_LOG_BYTES);
+    }
+
+    #[test]
+    fn skipped_version_toml_round_trip() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.skipped_version, "");
+        cfg.skipped_version = "1.7.2".to_string();
+
+        let toml = cfg.to_toml();
+        let parsed = AppConfig::from_toml(&toml);
+        assert_eq!(parsed.skipped_version, "1.7.2");
     }
 }

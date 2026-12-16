@@ -85,6 +85,41 @@ fn has_following_letter_after(cells: &[Cell], idx: usize) -> bool {
     idx + 1 < cells.len()
 }
 
+fn can_double_circumflex_across(vowel: char, between: &[Cell]) -> bool {
+    match between {
+        [] => true,
+        [a] if matches!(a.ch, 'c' | 'm' | 'n' | 'p' | 't') => true,
+        [a] if a.ch == 'u' => matches!(vowel, 'a' | 'e'),
+        [a] if a.ch == 'y' => vowel == 'a',
+        [a] if a.ch == 'i' => vowel == 'o',
+        [a, b]
+            if matches!(
+                (a.ch, b.ch),
+                ('c', 'h') | ('n', 'g') | ('g', 'n') | ('n', 'h') | ('h', 'n')
+            ) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn can_stroke_d_across(after_d: &[Cell]) -> bool {
+    let mut saw_coda = false;
+    for c in after_d {
+        if matches!(c.ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
+            if saw_coda {
+                return false;
+            }
+        } else if matches!(c.ch, 'c' | 'g' | 'h' | 'm' | 'n' | 'p' | 't') {
+            saw_coda = true;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// Apply free-order Telex transformation over a raw ASCII token using default `w -> ư` behavior.
 pub fn apply_telex(raw: &str, modern_orthography: bool) -> TelexOutput {
     apply_telex_with_options(
@@ -155,10 +190,13 @@ pub fn apply_telex_with_options(raw: &str, opts: TelexOptions) -> TelexOutput {
             continue;
         }
 
-        // 2. Stroke `d` -> `đ` (free-order anywhere in a token starting with `d`, plus `ddd` -> `dd`)
+        // 2. Stroke `d` -> `đ` (free-order anywhere across valid Vietnamese syllable, plus `ddd` -> `dd`)
         if lower == 'd' {
             if !d_escaped && !cells.is_empty() && cells[0].ch == 'd' {
-                if !cells[0].stroke_d && !cells[1..].iter().any(|c| c.ch == 'd') {
+                if !cells[0].stroke_d
+                    && !cells[1..].iter().any(|c| c.ch == 'd')
+                    && can_stroke_d_across(&cells[1..])
+                {
                     cells[0].stroke_d = true;
                     prev_raw_lower = Some(lower);
                     continue;
@@ -202,7 +240,10 @@ pub fn apply_telex_with_options(raw: &str, opts: TelexOptions) -> TelexOutput {
                         .rposition(|c| c.ch == lower && !c.from_standalone_w)
                     {
                         match cells[pos].vmod {
-                            VowelMod::None if !has_horn_breve => {
+                            VowelMod::None
+                                if !has_horn_breve
+                                    && can_double_circumflex_across(lower, &cells[pos + 1..]) =>
+                            {
                                 cells[pos].vmod = VowelMod::Circumflex;
                                 prev_raw_lower = Some(lower);
                                 continue;
@@ -626,5 +667,40 @@ mod tests {
         assert_eq!(apply_telex("caff", false).text, "caf");
         assert_eq!(apply_telex("aww", false).text, "aw");
         assert_eq!(apply_telex("lamfz", false).text, "lam");
+    }
+
+    #[test]
+    fn english_words_do_not_double_circumflex_or_stroke_d_across_barriers() {
+        for word in ["even", "evet", "level", "seven", "eleven", "tege"] {
+            assert_eq!(apply_telex(word, false).text, word, "word={word}");
+        }
+        // Even with non-coda letters + tone keys, circumflex/stroke-d never trigger across barriers.
+        for word in [
+            "everyone",
+            "everything",
+            "together",
+            "component",
+            "developer",
+            "decide",
+            "download",
+            "dashboard",
+        ] {
+            let out = apply_telex(word, false).text;
+            assert!(
+                !out.contains('â') && !out.contains('ê') && !out.contains('ô') && !out.contains('đ'),
+                "word={word}, out={out}"
+            );
+        }
+        assert!(!apply_telex("deleted", false).text.contains('đ'));
+
+        // Vietnamese free-order Telex across codas/vowels must still work.
+        assert_eq!(apply_telex("tieengs", false).text, "tiếng");
+        assert_eq!(apply_telex("tiengse", false).text, "tiếng");
+        assert_eq!(apply_telex("ddieemr", false).text, "điểm");
+        assert_eq!(apply_telex("diemd", false).text, "điem");
+        assert_eq!(apply_telex("duongwd", false).text, "đương");
+        assert_eq!(apply_telex("caua", false).text, "câu");
+        assert_eq!(apply_telex("caya", false).text, "cây");
+        assert_eq!(apply_telex("toio", false).text, "tôi");
     }
 }

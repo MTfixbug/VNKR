@@ -5,7 +5,7 @@
 //! after transposition, without touching English words (`sign`, `align`, `design`, `john`, `tech`).
 
 use crate::phonology::{has_vietnamese_diacritic, is_valid_vietnamese};
-use crate::shield::{has_english_cluster, is_known_english_word};
+use crate::shield::{has_english_cluster, is_en_mode_protected_word, is_known_english_word};
 use crate::telex::{apply_telex_with_options, TelexOptions};
 
 /// Attempt to repair final consonant digraph transpositions on a raw Telex token.
@@ -57,6 +57,22 @@ pub fn repair_fast_typo(
     // (`ddiemr` -> `điểm`, `tiengs` -> `tiếng`, `vietj` -> `việt`, `nhieuf` -> `nhiều`), without touching English.
     if has_diacritic && !has_english_cluster(&raw_lower) {
         if let Some(repaired) = try_upgrade_ie_circumflex(raw, modern_orthography, allow_teencode) {
+            return Some(repaired);
+        }
+    }
+
+    // Accidental triple-vowel tap (`raaast` -> `rất`, `khooong` -> `không`, `tieeesng` -> `tiếng`,
+    // `moootj` -> `một`, `caaanf` -> `cần`) that triggered Telex undo + tone/coda.
+    if let Some(repaired) =
+        try_collapse_triple_vowel(raw, has_diacritic, modern_orthography, allow_teencode)
+    {
+        return Some(repaired);
+    }
+
+    // Vowel-pair transposition when syllable already carries a Vietnamese diacritic/tone
+    // (`haocwj` -> `hoặc`, `ngouif` -> `người`, `veicj` -> `việc`, `veitj` -> `việt`).
+    if has_diacritic && !has_english_cluster(&raw_lower) {
+        if let Some(repaired) = try_swap_vowel_pair(raw, modern_orthography, allow_teencode) {
             return Some(repaired);
         }
     }
@@ -176,6 +192,86 @@ fn try_upgrade_ie_circumflex(
     }
 }
 
+fn try_collapse_triple_vowel(
+    raw: &str,
+    has_diacritic: bool,
+    modern_orthography: bool,
+    allow_teencode: bool,
+) -> Option<String> {
+    if !raw.is_ascii() || raw.len() < 4 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        let b0 = bytes[i].to_ascii_lowercase();
+        if !matches!(b0, b'a' | b'e' | b'o') {
+            continue;
+        }
+        if bytes[i + 1].to_ascii_lowercase() == b0 && bytes[i + 2].to_ascii_lowercase() == b0 {
+            let cand = format!("{}{}", &raw[..i + 2], &raw[i + 3..]);
+            let cand_lower = cand.to_ascii_lowercase();
+            if !has_diacritic
+                && (is_known_english_word(&cand_lower) || is_en_mode_protected_word(&cand_lower))
+            {
+                continue;
+            }
+            let out = apply_telex_with_options(
+                &cand,
+                TelexOptions {
+                    modern_orthography,
+                    w_to_u_horn: true,
+                },
+            );
+            if has_vietnamese_diacritic(&out.text)
+                && is_valid_vietnamese(&out.text, allow_teencode)
+            {
+                return Some(out.text);
+            }
+        }
+    }
+    None
+}
+
+fn try_swap_vowel_pair(
+    raw: &str,
+    modern_orthography: bool,
+    allow_teencode: bool,
+) -> Option<String> {
+    if !raw.is_ascii() || raw.len() < 4 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        let a = bytes[i].to_ascii_lowercase();
+        let b = bytes[i + 1].to_ascii_lowercase();
+        if !matches!((a, b), (b'a', b'o') | (b'o', b'u') | (b'e', b'i')) {
+            continue;
+        }
+        let mut swapped = bytes.to_vec();
+        swapped.swap(i, i + 1);
+        if let Ok(cand) = std::str::from_utf8(&swapped) {
+            let out = apply_telex_with_options(
+                cand,
+                TelexOptions {
+                    modern_orthography,
+                    w_to_u_horn: true,
+                },
+            );
+            if has_vietnamese_diacritic(&out.text)
+                && is_valid_vietnamese(&out.text, allow_teencode)
+            {
+                return Some(out.text);
+            }
+            if let Some(repaired) =
+                try_upgrade_ie_circumflex(cand, modern_orthography, allow_teencode)
+            {
+                return Some(repaired);
+            }
+        }
+    }
+    None
+}
+
 fn repair_composed_tail(composed: &str, allow_teencode: bool) -> Option<String> {
     let mut chars: Vec<char> = composed.chars().collect();
     let len = chars.len();
@@ -229,6 +325,14 @@ mod tests {
             ("sahcj", "sạch"),
             ("cahcs", "cách"),
             ("thihcs", "thích"),
+            ("raaast", "rất"),
+            ("khooong", "không"),
+            ("tieeesng", "tiếng"),
+            ("moootj", "một"),
+            ("haocwj", "hoặc"),
+            ("ngouiwf", "người"),
+            ("veicj", "việc"),
+            ("veitj", "việt"),
         ] {
             let comp = apply_telex(raw, false).text;
             assert_eq!(

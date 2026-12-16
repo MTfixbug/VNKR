@@ -1,4 +1,4 @@
-//! Pure Win32 Settings window for VNKR v1.7.0 (calm light theme, PerMonitorV2 DPI, native layout).
+//! Pure Win32 Settings window for VNKR v1.7.1 (calm light theme, PerMonitorV2 DPI, native layout).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
@@ -674,7 +674,7 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sub,
                 "STATIC",
-                "Phiên bản 1.7.0 · Vietnam Keyboard Rust · make by Tấn Phúc",
+                "Phiên bản 1.7.1 · Vietnam Keyboard Rust · make by Tấn Phúc",
                 WINDOW_EX_STYLE(0),
                 0,
                 [72, 39, 448, 18],
@@ -1127,7 +1127,7 @@ pub fn show_settings_window(icon: HICON) {
     let x = ((screen_w - init_w) / 2).max(40);
     let y = ((screen_h - EXPANDED_H) / 2).max(40);
 
-    let title_w = to_wide_nul("VNKR 1.7.0 — Cài đặt");
+    let title_w = to_wide_nul("VNKR 1.7.1 — Cài đặt");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED,
