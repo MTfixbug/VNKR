@@ -1,4 +1,4 @@
-//! Pure Win32 Settings window for VNKR v1.6.6 (calm light theme, PerMonitorV2 DPI, native layout).
+//! Pure Win32 Settings window for VNKR v1.7.0 (calm light theme, PerMonitorV2 DPI, native layout).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
@@ -66,7 +66,7 @@ const CLR_SEG_TEXT: u32 = 0x0055_4133; // #334155
 const LOGICAL_W: i32 = 540;
 const CARD_W: i32 = 500;
 const COMPACT_H: i32 = 328;
-const EXPANDED_H: i32 = 682;
+const EXPANDED_H: i32 = 708;
 const FOOTER_COMPACT_Y: i32 = 278;
 
 const ID_LOGO: i32 = 100;
@@ -92,12 +92,13 @@ const ID_CHK_RESTORE_INVALID: i32 = 125;
 const ID_CHK_DIAG_LOG: i32 = 126;
 const ID_CHK_SHOW_UNDERLINE: i32 = 127;
 const ID_CHK_AUTO_UPDATE: i32 = 128;
-const ID_LBL_MACROS: i32 = 129;
-const ID_EDIT_MACROS: i32 = 130;
-const ID_LBL_PER_APP: i32 = 131;
-const ID_LBL_PER_SITE: i32 = 132;
-const ID_EDIT_PER_APP: i32 = 133;
-const ID_EDIT_PER_SITE: i32 = 134;
+const ID_CHK_SMART_PREDICT: i32 = 129;
+const ID_LBL_MACROS: i32 = 130;
+const ID_EDIT_MACROS: i32 = 131;
+const ID_LBL_PER_APP: i32 = 132;
+const ID_LBL_PER_SITE: i32 = 133;
+const ID_EDIT_PER_APP: i32 = 134;
+const ID_EDIT_PER_SITE: i32 = 135;
 
 const ID_BTN_TOGGLE_ADV: i32 = 201;
 const ID_BTN_OPEN_DIR: i32 = 202;
@@ -355,6 +356,7 @@ fn populate_controls(hwnd: HWND) {
     set_check(hwnd, ID_CHK_DIAG_LOG, cfg.diagnostic_log);
     set_check(hwnd, ID_CHK_SHOW_UNDERLINE, cfg.show_underline);
     set_check(hwnd, ID_CHK_AUTO_UPDATE, cfg.auto_check_update);
+    set_check(hwnd, ID_CHK_SMART_PREDICT, cfg.smart_predict);
 
     let idx = match cfg.toggle_hotkey {
         ToggleHotkey::CtrlShift => 0u8,
@@ -382,6 +384,7 @@ fn save_from_controls(hwnd: HWND) {
     cfg.diagnostic_log = is_checked(hwnd, ID_CHK_DIAG_LOG);
     cfg.show_underline = is_checked(hwnd, ID_CHK_SHOW_UNDERLINE);
     cfg.auto_check_update = is_checked(hwnd, ID_CHK_AUTO_UPDATE);
+    cfg.smart_predict = is_checked(hwnd, ID_CHK_SMART_PREDICT);
 
     cfg.toggle_hotkey = match SELECTED_HOTKEY.load(Ordering::Relaxed) {
         1 => ToggleHotkey::AltZ,
@@ -671,7 +674,7 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sub,
                 "STATIC",
-                "Phiên bản 1.6.6 · Vietnam Keyboard Rust · make by Tấn Phúc",
+                "Phiên bản 1.7.0 · Vietnam Keyboard Rust · make by Tấn Phúc",
                 WINDOW_EX_STYLE(0),
                 0,
                 [72, 39, 448, 18],
@@ -785,6 +788,15 @@ unsafe extern "system" fn settings_wnd_proc(
                 [276, 385, 228, 22],
                 ID_CHK_AUTO_UPDATE,
             );
+            create_ctrl(
+                ctx_body,
+                "BUTTON",
+                "Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)",
+                WINDOW_EX_STYLE(0),
+                (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
+                [36, 411, 468, 22],
+                ID_CHK_SMART_PREDICT,
+            );
 
             create_ctrl(
                 ctx_sect,
@@ -792,7 +804,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "GÕ TẮT / MACRO (PHÍM = GIÁ TRỊ)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 417, 468, 16],
+                [36, 443, 468, 16],
                 ID_LBL_MACROS,
             );
             create_ctrl(
@@ -806,7 +818,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 436, 468, 66],
+                [36, 462, 468, 66],
                 ID_EDIT_MACROS,
             );
 
@@ -816,7 +828,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO APP (code.exe = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 512, 228, 16],
+                [36, 538, 228, 16],
                 ID_LBL_PER_APP,
             );
             create_ctrl(
@@ -825,7 +837,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO WEB (github.com = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [276, 512, 228, 16],
+                [276, 538, 228, 16],
                 ID_LBL_PER_SITE,
             );
             create_ctrl(
@@ -839,7 +851,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 531, 228, 76],
+                [36, 557, 228, 76],
                 ID_EDIT_PER_APP,
             );
             create_ctrl(
@@ -853,7 +865,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [276, 531, 228, 76],
+                [276, 557, 228, 76],
                 ID_EDIT_PER_SITE,
             );
 
@@ -932,7 +944,7 @@ unsafe extern "system" fn settings_wnd_proc(
 
             // Advanced Card when expanded or animating open
             if IS_EXPANDED.load(Ordering::Relaxed) || ANIM_STEP.load(Ordering::Relaxed) > 0 {
-                draw_card(hdc, 20, 276, CARD_W, 344, 12);
+                draw_card(hdc, 20, 276, CARD_W, 370, 12);
             }
 
             let _ = EndPaint(hwnd, &ps);
@@ -1115,7 +1127,7 @@ pub fn show_settings_window(icon: HICON) {
     let x = ((screen_w - init_w) / 2).max(40);
     let y = ((screen_h - EXPANDED_H) / 2).max(40);
 
-    let title_w = to_wide_nul("VNKR 1.6.6 — Cài đặt");
+    let title_w = to_wide_nul("VNKR 1.7.0 — Cài đặt");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED,

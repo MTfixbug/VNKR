@@ -11,6 +11,7 @@
 //! - Custom macro expansion
 
 pub mod phonology;
+pub mod predict;
 pub mod shield;
 pub mod telex;
 pub mod typo;
@@ -47,6 +48,7 @@ pub struct EngineConfig {
     pub typo_repair: bool,
     pub teencode: bool,
     pub w_to_u_horn: bool,
+    pub smart_predict: bool,
     pub pause_auto_secs: u64,
     pub macros: BTreeMap<String, String>,
 }
@@ -62,6 +64,7 @@ impl Default for EngineConfig {
             typo_repair: true,
             teencode: true,
             w_to_u_horn: true,
+            smart_predict: false,
             pause_auto_secs: 5,
             macros: BTreeMap::new(),
         }
@@ -119,6 +122,7 @@ pub struct TelexEngine {
     raw: String,
     it_protected: bool,
     consecutive_en_words: u8,
+    recent_words: Vec<String>,
 }
 
 impl TelexEngine {
@@ -132,6 +136,7 @@ impl TelexEngine {
             raw: String::with_capacity(32),
             it_protected: false,
             consecutive_en_words: 0,
+            recent_words: Vec::with_capacity(4),
         }
     }
 
@@ -200,6 +205,7 @@ impl TelexEngine {
         self.raw.clear();
         self.it_protected = false;
         self.consecutive_en_words = 0;
+        self.recent_words.clear();
     }
 
     pub fn process_char(&mut self, ch: char, now_ms: u64) -> KeyAction {
@@ -418,6 +424,21 @@ impl TelexEngine {
             self.consecutive_en_words = 0;
         }
 
+        let sentence_end = matches!(boundary, Some('.' | '!' | '?' | ';' | ':' | '\n' | '\r'));
+        if sentence_end || boundary.is_none() {
+            self.recent_words.clear();
+        } else {
+            let trimmed = final_word.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_alphabetic()) {
+                if self.recent_words.len() >= 4 {
+                    self.recent_words.remove(0);
+                }
+                self.recent_words.push(trimmed.to_lowercase());
+            } else {
+                self.recent_words.clear();
+            }
+        }
+
         let mut text = final_word;
         if let Some(b) = boundary {
             text.push(b);
@@ -548,6 +569,15 @@ impl TelexEngine {
 
         // Valid Vietnamese syllable?
         if is_valid_vietnamese(&telex.text, self.config.teencode) {
+            if self.config.smart_predict {
+                if let Some(predicted) = predict::predict_vi_context_word(
+                    self.recent_words.last().map(String::as_str),
+                    &telex.text,
+                    self.config.modern_orthography,
+                ) {
+                    return (predicted, None, CommitReason::TypoRepaired, 0);
+                }
+            }
             return (telex.text, None, CommitReason::Normal, 0);
         }
 
@@ -566,6 +596,24 @@ impl TelexEngine {
                 self.config.teencode,
             ) {
                 return (repaired, None, CommitReason::TypoRepaired, 0);
+            }
+        }
+
+        if self.config.smart_predict {
+            if let Some(predicted) = predict::predict_vi_context_word(
+                self.recent_words.last().map(String::as_str),
+                &telex.text,
+                self.config.modern_orthography,
+            ) {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
+            }
+            if let Some(predicted) =
+                predict::predict_vi_missing_letter(&telex.text, self.config.modern_orthography)
+            {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
+            }
+            if let Some(predicted) = predict::predict_en_typo(raw) {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
             }
         }
 
@@ -609,6 +657,12 @@ impl TelexEngine {
 
         if is_en_mode_protected_word(lower) {
             return (raw.to_string(), None, CommitReason::Normal, 0);
+        }
+
+        if self.config.smart_predict && !is_known_english_word(lower) {
+            if let Some(predicted) = predict::predict_en_typo(raw) {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
+            }
         }
 
         let telex = apply_telex_with_options(raw, self.telex_opts());

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Pure Win32 single-file installer UI for VNKR v1.6.6.
+//! Pure Win32 single-file installer UI for VNKR v1.7.0.
 
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU8, Ordering};
 
@@ -17,7 +17,9 @@ use windows::Win32::Graphics::Gdi::{
     DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HPEN, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WM_MOUSELEAVE,
 };
@@ -457,7 +459,7 @@ unsafe extern "system" fn setup_wnd_proc(
                 );
             }
 
-            create_ctrl(title_ctx, "STATIC", "VNKR 1.6.6", 0, [76, 17, 220, 24], ID_TITLE);
+            create_ctrl(title_ctx, "STATIC", "VNKR 1.7.0", 0, [76, 17, 220, 24], ID_TITLE);
             create_ctrl(
                 sub_ctx,
                 "STATIC",
@@ -586,7 +588,7 @@ unsafe extern "system" fn setup_wnd_proc(
                         Ok(msg) => {
                             refresh_state_ui(hwnd);
                             set_text(hwnd, ID_STATUS, "Cài đặt hoàn tất.");
-                            msgbox(hwnd, "VNKR 1.6.6", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
+                            msgbox(hwnd, "VNKR 1.7.0", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
                         }
                         Err(err) => {
                             set_text(hwnd, ID_STATUS, "Cài đặt thất bại.");
@@ -607,7 +609,7 @@ unsafe extern "system" fn setup_wnd_proc(
                             Ok(msg) => {
                                 refresh_state_ui(hwnd);
                                 set_text(hwnd, ID_STATUS, "Đã gỡ cài đặt.");
-                                msgbox(hwnd, "VNKR 1.6.6", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
+                                msgbox(hwnd, "VNKR 1.7.0", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
                             }
                             Err(err) => {
                                 set_text(hwnd, ID_STATUS, "Gỡ cài đặt lỗi.");
@@ -659,7 +661,7 @@ fn run_gui() -> i32 {
             .unwrap_or(HICON::default())
     };
     let class_w = to_wide_nul(SETUP_CLASS);
-    let title_w = to_wide_nul("Cài đặt VNKR 1.6.6");
+    let title_w = to_wide_nul("Cài đặt VNKR 1.7.0");
 
     let wc = WNDCLASSW {
         lpfnWndProc: Some(setup_wnd_proc),
@@ -717,6 +719,9 @@ fn run_gui() -> i32 {
 }
 
 fn main() {
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
     let mode = parse_args(std::env::args().skip(1));
     let exit_code = match mode {
         SetupMode::InstallSilent => match install(true, true) {
@@ -748,7 +753,7 @@ fn main() {
                     if !silent {
                         msgbox(
                             HWND::default(),
-                            "VNKR 1.6.6",
+                            "VNKR 1.7.0",
                             &msg,
                             MB_OK.0 | MB_ICONINFORMATION.0,
                         );

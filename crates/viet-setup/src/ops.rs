@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOS
 include!(concat!(env!("OUT_DIR"), "/payloads.rs"));
 
 pub const APP_NAME: &str = "VNKR";
-pub const APP_VERSION: &str = "1.6.6";
+pub const APP_VERSION: &str = "1.7.0";
 pub const CLSID_STR: &str = "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}";
 const LEGACY_CLSID_STR: &str = "{9B4F2C1A-7E83-4D59-A6C1-3F2B8D90E101}";
 
@@ -727,6 +727,6 @@ mod tests {
 
     #[test]
     fn tsf_dll_filename_matches_version() {
-        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_6_6.dll");
+        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_7_0.dll");
     }
 }

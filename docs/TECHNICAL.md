@@ -1,4 +1,4 @@
-# Tài liệu Kỹ thuật VNKR (`1.6.6`)
+# Tài liệu Kỹ thuật VNKR (`1.7.0`)
 
 Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
 
@@ -41,6 +41,7 @@ VNKR/
     │   │   ├── telex.rs               # Biến đổi Telex, TelexOptions, reconstruct_telex_from_unicode
     │   │   ├── phonology.rs           # Phân tích âm tiết tiếng Việt, tone index, kiểm tra hợp lệ & Teencode
     │   │   ├── typo.rs                # Sửa lỗi gõ nhanh Mức 2 (repair_fast_typo)
+    │   │   ├── predict.rs             # Dự đoán & sửa lỗi theo ngữ cảnh VN/EN (Damerau-Levenshtein + Bigram, opt-in)
     │   │   └── shield.rs              # IT/Code Shield & từ điển nhận diện tiếng Anh
     │   └── tests/
     │       ├── bench_15_criteria.rs   # Benchmark hiệu năng thực tế & độ chính xác lõi
@@ -48,7 +49,8 @@ VNKR/
     │       ├── corpus_en_vi.rs        # Corpus >200 âm tiết Việt, >150 thuật ngữ Anh/IT, fuzz 100k phím
     │       ├── heavy_qa.rs            # Test Backspace, Teencode, IT Shield, fuzz 50k phím
     │       ├── v1_5_1_torture.rs      # Test chữ hoa, từ nối gạch ngang, lặp phụ âm tiếng Anh
-    │       └── v1_5_regressions.rs    # Test hàng phím số QWERTY, as -> á, free-order Telex
+    │       ├── v1_5_regressions.rs    # Test hàng phím số QWERTY, as -> á, free-order Telex
+    │       └── v1_7_smart_predict.rs  # Test đoán từ ngữ cảnh VN/EN và giữ nguyên cặp hợp lệ
     ├── viet-config/                   # [Pure std] Quản lý cấu hình & log chẩn đoán
     │   ├── Cargo.toml
     │   └── src/
@@ -127,6 +129,8 @@ VNKR/
 | Language Profile GUID (`GUID_PROFILE_VIET_RUST_IME`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
 | Display Attribute GUID (`GUID_DISPLAY_ATTR_VNKR`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E603}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
 | Language Bar Item GUID (`GUID_LANGBAR_VNKR_MODE`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E604}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Preserved Key `Alt + Z` (`GUID_PRESERVEDKEY_ALT_Z`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E605}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Preserved Key ``Alt + ` `` (`GUID_PRESERVEDKEY_ALT_GRAVE`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E606}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
 | `LANGID_VIETNAMESE` | `0x042A` (`vi-VN`, substitute layout `0x04090409`) | [guids.rs](../crates/viet-tsf/src/guids.rs) |
 | Tray Window Class (`TRAY_WINDOW_CLASS`) | `"VNKRTrayClass"` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
 | Mode Sync Window Message (`WM_APP_MODE_CHANGED`) | `WM_APP + 101` (`wParam`: `1` = Vi, `0` = En) | [guids.rs](../crates/viet-tsf/src/guids.rs) |
@@ -155,21 +159,22 @@ VNKR/
 | `diagnostic_log` | `bool` | `false` | Ghi log chẩn đoán cục bộ tại `%LOCALAPPDATA%\VNKR\diagnostic.log` (`MAX_LOG_BYTES = 1_048_576`) |
 | `show_underline` | `bool` | `false` | `false`: ẩn nét gạch dưới khi đang gõ; `true`: hiện gạch dưới TSF chuẩn |
 | `auto_check_update` | `bool` | `true` | Tự kiểm tra bản cập nhật mới từ GitHub Releases và hỏi qua thông báo Windows 11 |
+| `smart_predict` | `bool` | `false` | Bật đoán từ & sửa lỗi thiếu chữ theo ngữ cảnh câu tiếng Việt và từ điển Anh/Tech |
 | `[per_app]` | `Table<exe, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên `.exe` (vd `code.exe = "En"`) |
 | `[per_site]` | `Table<host, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên miền trình duyệt (vd `github.com = "En"`) |
 | `[macros]` | `Table<key, value>` | `{}` | Bảng từ gõ tắt (hỗ trợ đa dòng `\n` và đường dẫn Windows) |
 
 ### 5.2 Tệp cài đặt & Khóa Registry
-- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_6_6.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
+- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_7_0.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
 - **Registry:**
-  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_6_6.dll` (`ThreadingModel = Apartment`).
+  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_7_0.dll` (`ThreadingModel = Apartment`).
   - `HKLM\SOFTWARE\Microsoft\CTF\TIP\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` → LanguageProfile `0x0000042A` (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}`) và các TSF categories.
   - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VNKR` → metadata cài đặt và gỡ cài đặt trong Settings Windows.
   - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`VNKR`) → tự khởi động khay hệ thống khi bật `auto_start`.
 
 ---
 
-## 6. Build, Kiểm thử & Checksum bản `1.6.6`
+## 6. Build, Kiểm thử & Checksum bản `1.7.0`
 
 ```powershell
 . .\scripts\env.ps1
@@ -179,19 +184,20 @@ cargo test --release -p viet-engine --test bench_15_criteria -- --nocapture
 .\scripts\build-installer.ps1
 ```
 
-- **Kết quả kiểm thử (`1.6.6`):** `85 passed; 0 failed` (`viet-config`: 20, `viet-engine` unit: 14, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `viet-setup`: 4, `viet-tray`: 6, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
-- **Tài nguyên tiến trình nền (`vnkr-tray.exe`):** `1.76 MB` Private / `11.44 MB` Working Set.
+- **Kết quả kiểm thử (`1.7.0`):** `96 passed; 0 failed` (`viet-config`: 22, `viet-engine` unit: 18, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `v1_7_smart_predict`: 3, `viet-setup`: 4, `viet-tray`: 8, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
+- **Bảo mật & giới hạn đọc cấu hình:** `MAX_CONFIG_BYTES = 262_144` (256 KB), `sha256_hex` FIPS 180-4 bắt buộc đối chiếu `SHA256SUMS.txt` khi tự cập nhật qua WinHTTP (TLS 1.2/1.3, tải vào `%LOCALAPPDATA%\VNKR\updates`), `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 
-| Tệp (`1.6.6`) | Kích thước | SHA256 |
+| Tệp (`1.7.0`) | Kích thước | SHA256 |
 |---|---|---|
-| `dist\VNKR-Setup.exe` | `1,939,968 bytes` (`1.85 MB`) | `9EFCF5A411DDB1A3C477CE249E61C576328EB67B4FE9D9A5C7F88B6AD49646F6` |
-| `vnkr_tsf_1_6_6.dll` | `522,752 bytes` | `DE773048DE9F2F46023050FEDC98C1696C32FC90F81BCEC613464B1EA6966C6A` |
-| `vnkr-tray.exe` | `625,152 bytes` | `2F01B09AC7430B36FC744E4F40AC64FB7C5CFD1BCBC7EE18A8AC775C1FFD3A51` |
+| `dist\VNKR-Setup.exe` | `1,992,704 bytes` (`1.9 MB`) | `46F3EF7BDED0FC0EE50DF91948F4939A14A0A94AED3D701185C969E1A31E2C6B` |
+| `vnkr_tsf_1_7_0.dll` | `563,712 bytes` | `E90AE4A2E6C28F27E10351965DD040163226F3114778AAE6480E603FA722BF59` |
+| `vnkr-tray.exe` | `636,928 bytes` | `80B43B817AD89312EAF652EA570304A143DE64AC3D7B38EF203849E4D86885D9` |
 
 ---
 
 ## 7. Lịch sử phiên bản
 
+- **1.7.0:** Bổ sung module đoán từ & sửa lỗi thiếu ký tự theo ngữ cảnh VN/EN (`predict.rs`, `smart_predict` tùy chọn tắt mặc định); sửa phím nóng `Alt + Z` / ``Alt + ` `` bằng TSF `PreserveKey` (`OnPreservedKey`) + `KF_ALTDOWN`; siết bảo mật chống backdoor/DLL hijacking (`SHA256SUMS.txt` mandatory verification, TLS 1.2/1.3, URL pinning `MTfixbug/VNKR`, thư mục cập nhật riêng tư, `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, giới hạn `MAX_CONFIG_BYTES = 256 KB`).
 - **1.6.6:** Sửa triệt để lỗi `Ctrl+A` + phím tắt/điều hướng trong `viet-tsf` (tránh commit sớm trong `OnTestKeyDown` trên phím modifier, giữ `Ctrl+<key>`/`Delete`/`Enter`/điều hướng để commit đồng bộ trong `OnKeyDown` rồi phát lại phím, thêm cờ `suppress_recompose` ngăn tái dựng từ cũ sau thao tác xóa/cắt); bổ sung kiểm tra cập nhật tự động từ GitHub Releases qua WinHTTP kèm thông báo Windows 11 và hỏi xác nhận trước khi tải cài.
 - **1.6.5:** Sửa lỗi nhấn `Enter` khi đang gõ dở chưa bấm `Space` trên Zalo/Electron/Chromium làm xuống dòng hoặc nhảy con trỏ về đầu đoạn (`OnTestKeyDown` giữ `VK_RETURN`, commit đồng bộ xong phát lại `SendInput`, bỏ qua `SetText`/`set_caret_at_end` thừa khi chuỗi trong composition đã khớp).
 - **1.6.3:** Sửa lỗi nhấn `Ctrl+A` rồi `Backspace`/`Delete` khi chưa bấm `Space` chỉ xóa 1 ký tự cuối; thêm `HasNonEmptySelectionSession`, sửa cờ `RequestEditSession` và bảo toàn vùng chọn khi kết thúc composition.

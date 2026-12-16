@@ -11,8 +11,9 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
     WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
@@ -22,6 +23,7 @@ pub const GITHUB_LATEST_API_URL: &str =
 pub const GITHUB_RELEASES_FALLBACK: &str = "https://github.com/MTfixbug/VNKR/releases";
 
 const MAX_JSON_BYTES: usize = 512 * 1024;
+const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 const MAX_INSTALLER_BYTES: usize = 32 * 1024 * 1024;
 const MIN_INSTALLER_BYTES: usize = 100 * 1024;
 
@@ -29,6 +31,7 @@ const MIN_INSTALLER_BYTES: usize = 100 * 1024;
 pub struct ReleaseInfo {
     pub version: String,
     pub download_url: Option<String>,
+    pub checksum_url: Option<String>,
     pub release_url: String,
 }
 
@@ -94,11 +97,126 @@ pub fn is_trusted_download_url(url: &str) -> bool {
     if path.is_empty() || path == "/" {
         return false;
     }
-    let lower = host.to_ascii_lowercase();
-    lower == "github.com"
-        || lower.ends_with(".github.com")
-        || lower == "objects.githubusercontent.com"
-        || lower == "release-assets.githubusercontent.com"
+    let lower_host = host.to_ascii_lowercase();
+    let lower_path = path.to_ascii_lowercase();
+    if lower_host == "github.com" {
+        return lower_path.starts_with("/mtfixbug/vnkr/");
+    }
+    if lower_host == "api.github.com" {
+        return lower_path.starts_with("/repos/mtfixbug/vnkr/");
+    }
+    lower_host == "objects.githubusercontent.com"
+        || lower_host == "release-assets.githubusercontent.com"
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
+        0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
+        0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
+        0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
+        0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
+        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
+        0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    let bit_len = (data.len() as u64).saturating_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, &chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(chunk);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for word in h {
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+pub fn parse_sha256sums_for(content: &str, filename: &str) -> Option<String> {
+    let target = filename.trim().to_ascii_lowercase();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(name_raw) = parts.next() else {
+            continue;
+        };
+        let clean_name = name_raw.trim_start_matches('*').to_ascii_lowercase();
+        if clean_name == target && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 fn find_json_strings_by_key(json: &str, key: &str) -> Vec<String> {
@@ -167,13 +285,19 @@ pub fn parse_github_release_json(json: &str) -> Option<ReleaseInfo> {
         .find(|u| is_trusted_download_url(u))
         .unwrap_or_else(|| GITHUB_RELEASES_FALLBACK.to_string());
 
-    let download_url = find_json_strings_by_key(json, "browser_download_url")
+    let urls = find_json_strings_by_key(json, "browser_download_url");
+    let download_url = urls
+        .iter()
+        .find(|u| is_trusted_download_url(u) && u.to_ascii_lowercase().ends_with("vnkr-setup.exe"))
+        .cloned();
+    let checksum_url = urls
         .into_iter()
-        .find(|u| is_trusted_download_url(u) && u.to_ascii_lowercase().ends_with("vnkr-setup.exe"));
+        .find(|u| is_trusted_download_url(u) && u.to_ascii_lowercase().ends_with("sha256sums.txt"));
 
     Some(ReleaseInfo {
         version,
         download_url,
+        checksum_url,
         release_url,
     })
 }
@@ -224,6 +348,13 @@ fn winhttp_get(
             Some(session.0),
             WINHTTP_OPTION_REDIRECT_POLICY,
             Some(&policy),
+        );
+        let tls_only =
+            (WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3).to_ne_bytes();
+        let _ = WinHttpSetOption(
+            Some(session.0),
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            Some(&tls_only),
         );
     }
 
@@ -355,9 +486,24 @@ pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
     let Some(url) = &info.download_url else {
         return open_url_in_browser(&info.release_url);
     };
-    if !is_trusted_download_url(url) {
+    let Some(sum_url) = &info.checksum_url else {
+        return Err("Bản phát hành thiếu SHA256SUMS.txt nên từ chối tự động cài đặt để đảm bảo bảo mật.".to_string());
+    };
+    if !is_trusted_download_url(url) || !is_trusted_download_url(sum_url) {
         return Err("Liên kết tải bộ cài không thuộc nguồn GitHub tin cậy.".to_string());
     }
+
+    let sum_resp = winhttp_get(sum_url, None, MAX_CHECKSUM_BYTES)?;
+    if sum_resp.status_code != 200 {
+        return Err(format!(
+            "Không tải được SHA256SUMS.txt (HTTP {}).",
+            sum_resp.status_code
+        ));
+    }
+    let sum_txt = String::from_utf8(sum_resp.body)
+        .map_err(|_| "Tệp SHA256SUMS.txt không đúng chuẩn UTF-8.".to_string())?;
+    let expected_hash = parse_sha256sums_for(&sum_txt, "VNKR-Setup.exe")
+        .ok_or_else(|| "Không tìm thấy mã SHA-256 của VNKR-Setup.exe trong SHA256SUMS.txt.".to_string())?;
 
     let resp = winhttp_get(url, None, MAX_INSTALLER_BYTES)?;
     if resp.status_code != 200 {
@@ -366,15 +512,23 @@ pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
     if resp.body.len() < MIN_INSTALLER_BYTES || !resp.body.starts_with(b"MZ") {
         return Err("Tệp tải về không phải bộ cài Windows PE hợp lệ.".to_string());
     }
+    let actual_hash = sha256_hex(&resp.body);
+    if actual_hash != expected_hash {
+        return Err(format!(
+            "CẢNH BÁO BẢO MẬT: SHA-256 bộ cài tải về không khớp ({actual_hash} != {expected_hash}). Đã hủy cài đặt."
+        ));
+    }
 
     let sanitized_ver: String = info
         .version
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
         .collect();
-    let dst_path: PathBuf = std::env::temp_dir().join(format!("VNKR-Setup-{sanitized_ver}.exe"));
-    let tmp_path: PathBuf =
-        std::env::temp_dir().join(format!("VNKR-Setup-{sanitized_ver}.exe.tmp"));
+    let updates_dir = viet_config::data_dir().join("updates");
+    fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("Không tạo được thư mục cập nhật: {e}"))?;
+    let dst_path: PathBuf = updates_dir.join(format!("VNKR-Setup-{sanitized_ver}.exe"));
+    let tmp_path: PathBuf = updates_dir.join(format!("VNKR-Setup-{sanitized_ver}.exe.tmp"));
 
     {
         let mut f = fs::File::create(&tmp_path)
@@ -439,6 +593,9 @@ mod tests {
             "https://release-assets.githubusercontent.com/some/path/VNKR-Setup.exe"
         ));
         assert!(!is_trusted_download_url(
+            "https://github.com/attacker/evil/releases/download/v1.0/VNKR-Setup.exe"
+        ));
+        assert!(!is_trusted_download_url(
             "http://github.com/MTfixbug/VNKR/releases/download/v1.6.7/VNKR-Setup.exe"
         ));
         assert!(!is_trusted_download_url(
@@ -447,6 +604,29 @@ mod tests {
         assert!(!is_trusted_download_url(
             "https://github.com@evil.example.com/VNKR-Setup.exe"
         ));
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn parse_sha256sums_extracts_installer_hash() {
+        let body = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  other.txt\n\
+                    9EFCF5A411DDB1A3C477CE249E61C576328EB67B4FE9D9A5C7F88B6AD49646F6  VNKR-Setup.exe\n";
+        assert_eq!(
+            parse_sha256sums_for(body, "VNKR-Setup.exe").as_deref(),
+            Some("9efcf5a411ddb1a3c477ce249e61c576328eb67b4fe9d9a5c7f88b6ad49646f6")
+        );
+        assert_eq!(parse_sha256sums_for(body, "missing.exe"), None);
     }
 
     #[test]
@@ -471,6 +651,10 @@ mod tests {
         assert_eq!(
             parsed.release_url,
             "https://github.com/MTfixbug/VNKR/releases/tag/v1.6.7"
+        );
+        assert_eq!(
+            parsed.checksum_url.as_deref(),
+            Some("https://github.com/MTfixbug/VNKR/releases/download/v1.6.7/SHA256SUMS.txt")
         );
         assert_eq!(
             parsed.download_url.as_deref(),

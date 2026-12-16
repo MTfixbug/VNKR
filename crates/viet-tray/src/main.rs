@@ -24,7 +24,9 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, OPAQUE,
     OUT_DEFAULT_PRECIS,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
@@ -272,9 +274,9 @@ fn update_tray_icon(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_M
         ..Default::default()
     };
     let tip = if mode_vi {
-        "VNKR 1.6.6 — Tiếng Việt (Telex)"
+        "VNKR 1.7.0 — Tiếng Việt (Telex)"
     } else {
-        "VNKR 1.6.6 — English"
+        "VNKR 1.7.0 — English"
     };
     copy_wide_slice(&mut nid.szTip, tip);
     unsafe {
@@ -600,6 +602,9 @@ unsafe extern "system" fn tray_wnd_proc(
 }
 
 fn main() {
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
     let mutex_w = to_wide_nul(TRAY_MUTEX);
     let mutex_handle = unsafe { CreateMutexW(None, false, PCWSTR(mutex_w.as_ptr())) }.unwrap_or_default();
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {

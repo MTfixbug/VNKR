@@ -1,0 +1,721 @@
+//! Opt-in context-aware bigram prediction and Damerau-Levenshtein typo repair (Vietnamese + English/Tech).
+
+use crate::phonology::{compose_vowel, decompose_vowel, Tone};
+use crate::shield::is_en_mode_protected_word;
+
+const VI_BIGRAMS: &[(&str, &str)] = &[
+    // Khóa / Bảo mật / Hệ thống
+    ("chìa", "khóa"),
+    ("ổ", "khóa"),
+    ("mở", "khóa"),
+    ("đóng", "khóa"),
+    ("mã", "khóa"),
+    ("từ", "khóa"),
+    ("bẻ", "khóa"),
+    ("bảo", "mật"),
+    ("mật", "khẩu"),
+    ("tài", "khoản"),
+    ("đăng", "nhập"),
+    ("đăng", "xuất"),
+    ("xác", "nhận"),
+    ("xác", "minh"),
+    ("xác", "thực"),
+    ("tấn", "công"),
+    ("lỗ", "hổng"),
+    ("phân", "quyền"),
+    ("quyền", "truy"),
+    ("truy", "cập"),
+    ("sao", "lưu"),
+    ("khôi", "phục"),
+    ("khởi", "động"),
+    // Giao tiếp / Thiết bị / Phần mềm
+    ("điện", "thoại"),
+    ("máy", "tính"),
+    ("máy", "chủ"),
+    ("bàn", "phím"),
+    ("màn", "hình"),
+    ("phần", "mềm"),
+    ("phần", "cứng"),
+    ("hệ", "thống"),
+    ("ứng", "dụng"),
+    ("chương", "trình"),
+    ("trình", "duyệt"),
+    ("giao", "diện"),
+    ("cấu", "hình"),
+    ("tính", "năng"),
+    ("chức", "năng"),
+    ("bộ", "gõ"),
+    ("cài", "đặt"),
+    ("gỡ", "bỏ"),
+    ("cập", "nhật"),
+    ("phiên", "bản"),
+    ("thông", "báo"),
+    ("thông", "tin"),
+    ("kết", "nối"),
+    ("kiểm", "tra"),
+    ("chính", "tả"),
+    ("tiếng", "việt"),
+    ("tiếng", "anh"),
+    ("ngôn", "ngữ"),
+    ("tùy", "chọn"),
+    ("mặc", "định"),
+    ("mã", "nguồn"),
+    ("dữ", "liệu"),
+    ("văn", "bản"),
+    ("ký", "tự"),
+    ("con", "trỏ"),
+    ("vùng", "chọn"),
+    ("phím", "tắt"),
+    ("bảng", "mã"),
+    ("khay", "hệ"),
+    ("chỉnh", "sửa"),
+    ("sửa", "lỗi"),
+    ("khắc", "phục"),
+    ("hoàn", "thiện"),
+    ("nâng", "cấp"),
+    ("phát", "triển"),
+    ("triển", "khai"),
+    ("vận", "hành"),
+    ("tốc", "độ"),
+    ("hiệu", "năng"),
+    ("bộ", "nhớ"),
+    ("ổ", "cứng"),
+    ("mạng", "lưới"),
+    ("đường", "dẫn"),
+    ("thư", "mục"),
+    ("tệp", "tin"),
+    // Cụm từ thông dụng hàng ngày (cần giữ nguyên các cặp hợp lệ như văn hóa, hóa học, tự động hóa...)
+    ("văn", "hóa"),
+    ("hóa", "học"),
+    ("hóa", "đơn"),
+    ("tự", "động"),
+    ("động", "hóa"),
+    ("hiện", "đại"),
+    ("số", "hóa"),
+    ("chuẩn", "hóa"),
+    ("công", "việc"),
+    ("trường", "hợp"),
+    ("trường", "học"),
+    ("đại", "học"),
+    ("sinh", "viên"),
+    ("học", "sinh"),
+    ("giáo", "viên"),
+    ("nhân", "viên"),
+    ("khách", "hàng"),
+    ("người", "dùng"),
+    ("người", "việt"),
+    ("việt", "nam"),
+    ("thành", "phố"),
+    ("hồ", "chí"),
+    ("chí", "minh"),
+    ("hà", "nội"),
+    ("vấn", "đề"),
+    ("thời", "gian"),
+    ("hôm", "nay"),
+    ("ngày", "mai"),
+    ("tuần", "sau"),
+    ("tháng", "này"),
+    ("năm", "nay"),
+    ("buổi", "sáng"),
+    ("buổi", "chiều"),
+    ("buổi", "tối"),
+    ("cảm", "ơn"),
+    ("xin", "lỗi"),
+    ("xin", "chào"),
+    ("tạm", "biệt"),
+    ("vui", "lòng"),
+    ("chính", "xác"),
+    ("nhanh", "chóng"),
+    ("ổn", "định"),
+    ("an", "toàn"),
+    ("hoàn", "toàn"),
+    ("thường", "xuyên"),
+    ("liên", "tục"),
+    ("trực", "tiếp"),
+    ("tương", "tác"),
+    ("phản", "hồi"),
+    ("đề", "xuất"),
+    ("yêu", "cầu"),
+    ("hỗ", "trợ"),
+    ("hướng", "dẫn"),
+    ("giải", "pháp"),
+    ("kết", "quả"),
+    ("nguyên", "nhân"),
+    ("ảnh", "hưởng"),
+    ("xung", "đột"),
+    ("tương", "thích"),
+    ("biểu", "tượng"),
+    ("cửa", "sổ"),
+    ("thanh", "công"),
+    ("thất", "bại"),
+    ("tiến", "trình"),
+    ("dịch", "vụ"),
+    ("máy", "ảo"),
+    ("lưu", "trữ"),
+    ("sao", "chép"),
+    ("dán", "văn"),
+    ("đồng", "bộ"),
+    ("tải", "về"),
+    ("gửi", "tin"),
+    ("tin", "nhắn"),
+    ("cuộc", "họp"),
+    ("báo", "cáo"),
+    ("tài", "liệu"),
+    ("hợp", "đồng"),
+    ("thanh", "toán"),
+    ("giao", "dịch"),
+    ("ngân", "hàng"),
+    ("chứng", "từ"),
+    ("công", "ty"),
+    ("doanh", "nghiệp"),
+    ("dự", "án"),
+    ("kế", "hoạch"),
+    ("mục", "tiêu"),
+    ("chất", "lượng"),
+    ("tiêu", "chuẩn"),
+    ("quy", "trình"),
+    ("nghiệp", "vụ"),
+    ("kiểm", "soát"),
+    ("giám", "sát"),
+    ("cảnh", "báo"),
+    ("sự", "cố"),
+    ("rủi", "ro"),
+    ("biện", "pháp"),
+    ("phương", "án"),
+    ("tình", "huống"),
+    ("nội", "dung"),
+    ("chi", "tiết"),
+    ("tổng", "quan"),
+    ("tóm", "tắt"),
+];
+
+const VI_FREQ_SYLLABLES: &[&str] = &[
+    "không",
+    "người",
+    "trường",
+    "được",
+    "thoại",
+    "khoảng",
+    "chương",
+    "phương",
+    "thường",
+    "hướng",
+    "tưởng",
+    "nghiệp",
+    "nghiêm",
+    "chuyên",
+    "chuyển",
+    "nguyễn",
+    "khuyến",
+    "khiến",
+    "thuận",
+    "quyền",
+    "nguyện",
+    "thuyết",
+    "tuyệt",
+    "chuẩn",
+    "khẳng",
+    "khoảnh",
+    "giảng",
+    "hoàng",
+    "quảng",
+    "thắng",
+    "trắng",
+    "phẳng",
+    "nhiều",
+    "thiếu",
+    "chiều",
+    "triệu",
+    "nghiêng",
+    "tiếng",
+    "miếng",
+    "biếng",
+    "riêng",
+    "phiên",
+    "khiến",
+    "chiến",
+    "thành",
+    "chính",
+    "những",
+    "trong",
+    "ngoài",
+    "trước",
+    "thuộc",
+    "khách",
+    "khoản",
+    "khẩu",
+    "thoải",
+    "chỉa",
+    "khóa",
+];
+
+const EN_TECH_DICT: &[&str] = &[
+    "unikey",
+    "evkey",
+    "vikey",
+    "vietkey",
+    "viettype",
+    "windows",
+    "microsoft",
+    "github",
+    "gitlab",
+    "google",
+    "chrome",
+    "firefox",
+    "safari",
+    "vivaldi",
+    "opera",
+    "electron",
+    "vscode",
+    "terminal",
+    "powershell",
+    "command",
+    "console",
+    "docker",
+    "kubernetes",
+    "proxmox",
+    "vmware",
+    "cisco",
+    "fortinet",
+    "python",
+    "golang",
+    "typescript",
+    "javascript",
+    "postgres",
+    "postgresql",
+    "database",
+    "server",
+    "client",
+    "network",
+    "security",
+    "password",
+    "backdoor",
+    "keyboard",
+    "install",
+    "uninstall",
+    "installer",
+    "update",
+    "upgrade",
+    "download",
+    "upload",
+    "release",
+    "version",
+    "feature",
+    "feedback",
+    "notification",
+    "message",
+    "settings",
+    "config",
+    "default",
+    "system",
+    "service",
+    "process",
+    "memory",
+    "storage",
+    "backup",
+    "restore",
+    "switch",
+    "language",
+    "english",
+    "vietnamese",
+    "document",
+    "project",
+    "commit",
+    "branch",
+    "merge",
+    "review",
+    "benchmark",
+    "performance",
+    "latency",
+    "monitor",
+    "script",
+    "function",
+    "return",
+    "import",
+    "export",
+    "struct",
+    "string",
+    "number",
+    "boolean",
+    "option",
+    "result",
+    "error",
+    "warning",
+    "success",
+    "failed",
+    "verify",
+    "testing",
+    "debug",
+    "logging",
+    "profile",
+    "account",
+    "domain",
+    "browser",
+    "website",
+    "internet",
+    "protocol",
+    "firewall",
+    "gateway",
+    "routing",
+    "cluster",
+    "container",
+    "virtual",
+    "machine",
+    "hardware",
+    "software",
+    "firmware",
+    "driver",
+    "kernel",
+    "platform",
+    "desktop",
+    "laptop",
+    "screen",
+    "display",
+    "window",
+    "button",
+    "dialog",
+    "checkbox",
+    "layout",
+    "design",
+    "interface",
+    "support",
+    "problem",
+    "solution",
+    "question",
+    "answer",
+    "please",
+    "thanks",
+    "because",
+    "between",
+    "through",
+    "without",
+    "another",
+    "already",
+    "always",
+    "should",
+    "would",
+    "could",
+    "before",
+    "after",
+    "change",
+    "create",
+    "delete",
+    "remove",
+    "search",
+    "select",
+    "format",
+    "simple",
+    "stable",
+    "normal",
+    "custom",
+    "manual",
+    "global",
+    "local",
+    "public",
+    "private",
+    "secret",
+    "access",
+    "control",
+    "permission",
+    "request",
+    "response",
+    "status",
+    "active",
+    "enable",
+    "disable",
+    "start",
+    "restart",
+    "shutdown",
+    "session",
+    "context",
+    "selection",
+    "clipboard",
+    "shortcut",
+    "hotkey",
+    "predict",
+    "context",
+    "engine",
+    "compiler",
+    "library",
+    "package",
+    "module",
+    "manifest",
+    "registry",
+    "checksum",
+    "sha256",
+    "certificate",
+    "signature",
+];
+
+pub fn damerau_levenshtein_is_1(a: &str, b: &str) -> bool {
+    let va: Vec<char> = a.chars().collect();
+    let vb: Vec<char> = b.chars().collect();
+    let la = va.len();
+    let lb = vb.len();
+
+    if va == vb {
+        return false;
+    }
+
+    if la == lb + 1 {
+        return is_one_deletion(&va, &vb);
+    }
+    if lb == la + 1 {
+        return is_one_deletion(&vb, &va);
+    }
+    if la == lb {
+        if let Some(i) = va.iter().zip(vb.iter()).position(|(x, y)| x != y) {
+            if va[i + 1..] == vb[i + 1..] {
+                return true;
+            }
+            if i + 1 < la && va[i] == vb[i + 1] && va[i + 1] == vb[i] && va[i + 2..] == vb[i + 2..]
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_one_deletion(longer: &[char], shorter: &[char]) -> bool {
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut skipped = false;
+    while i < longer.len() && j < shorter.len() {
+        if longer[i] == shorter[j] {
+            i += 1;
+            j += 1;
+        } else if !skipped {
+            skipped = true;
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn apply_case_pattern(source: &str, target_lower: &str) -> String {
+    let alpha_chars: Vec<char> = source.chars().filter(|c| c.is_alphabetic()).collect();
+    if alpha_chars.len() >= 2 && alpha_chars.iter().all(|c| c.is_uppercase()) {
+        return target_lower.to_uppercase();
+    }
+    if source.chars().next().is_some_and(|c| c.is_uppercase()) {
+        let mut out = String::with_capacity(target_lower.len());
+        let mut chars = target_lower.chars();
+        if let Some(first) = chars.next() {
+            for uc in first.to_uppercase() {
+                out.push(uc);
+            }
+            out.push_str(chars.as_str());
+            return out;
+        }
+    }
+    target_lower.to_string()
+}
+
+pub fn adjust_orthography(word: &str, modern_orthography: bool) -> String {
+    const PAIRS: &[(&str, &str)] = &[
+        ("óa", "oá"),
+        ("òa", "oà"),
+        ("ỏa", "oả"),
+        ("õa", "oã"),
+        ("ọa", "oạ"),
+        ("úy", "uý"),
+        ("ùy", "uỳ"),
+        ("ủy", "uỷ"),
+        ("ũy", "uỹ"),
+        ("ụy", "uỵ"),
+    ];
+    for &(trad, modn) in PAIRS {
+        if modern_orthography {
+            if let Some(stem) = word.strip_suffix(trad) {
+                if !stem.ends_with('q') {
+                    return format!("{stem}{modn}");
+                }
+            }
+        } else if let Some(stem) = word.strip_suffix(modn) {
+            if !stem.ends_with('q') {
+                return format!("{stem}{trad}");
+            }
+        }
+    }
+    word.to_string()
+}
+
+fn canonical_vi_lookup(word: &str) -> String {
+    adjust_orthography(&word.to_lowercase(), false)
+}
+
+fn split_tone_and_toneless(word_lower: &str) -> (Tone, String) {
+    let mut tone = Tone::None;
+    let mut base_out = String::with_capacity(word_lower.len());
+    for ch in word_lower.chars() {
+        if let Some((base, t, upper)) = decompose_vowel(ch) {
+            if t != Tone::None && tone == Tone::None {
+                tone = t;
+            }
+            base_out.push(compose_vowel(base, Tone::None, upper));
+        } else {
+            base_out.push(ch);
+        }
+    }
+    (tone, base_out)
+}
+
+fn is_vi_edit_distance_1(cur_norm: &str, target_norm: &str) -> bool {
+    if damerau_levenshtein_is_1(cur_norm, target_norm) {
+        return true;
+    }
+    let (t1, b1) = split_tone_and_toneless(cur_norm);
+    let (t2, b2) = split_tone_and_toneless(target_norm);
+    t1 == t2 && damerau_levenshtein_is_1(&b1, &b2)
+}
+
+pub fn predict_vi_context_word(
+    prev_word: Option<&str>,
+    word: &str,
+    modern_orthography: bool,
+) -> Option<String> {
+    let prev = prev_word?;
+    let cur_len = word.chars().count();
+    if cur_len < 2 || word.chars().any(|c| !c.is_alphabetic()) {
+        return None;
+    }
+
+    let prev_norm = canonical_vi_lookup(prev);
+    let cur_norm = canonical_vi_lookup(word);
+
+    if VI_BIGRAMS
+        .iter()
+        .any(|&(p, n)| p == prev_norm && n == cur_norm)
+    {
+        return None;
+    }
+
+    let mut candidate: Option<&str> = None;
+    for &(p, target) in VI_BIGRAMS {
+        if p == prev_norm && is_vi_edit_distance_1(&cur_norm, target) {
+            if candidate.is_some_and(|c| c != target) {
+                return None;
+            }
+            candidate = Some(target);
+        }
+    }
+
+    let target = candidate?;
+    let aligned = adjust_orthography(target, modern_orthography);
+    Some(apply_case_pattern(word, &aligned))
+}
+
+pub fn predict_vi_missing_letter(word: &str, modern_orthography: bool) -> Option<String> {
+    if word.chars().count() < 3 || word.chars().any(|c| !c.is_alphabetic()) {
+        return None;
+    }
+    let cur_norm = canonical_vi_lookup(word);
+    if VI_FREQ_SYLLABLES.contains(&cur_norm.as_str()) {
+        return None;
+    }
+
+    let mut candidate: Option<&str> = None;
+    for &target in VI_FREQ_SYLLABLES {
+        if is_vi_edit_distance_1(&cur_norm, target) {
+            if candidate.is_some_and(|c| c != target) {
+                return None;
+            }
+            candidate = Some(target);
+        }
+    }
+
+    let target = candidate?;
+    let aligned = adjust_orthography(target, modern_orthography);
+    Some(apply_case_pattern(word, &aligned))
+}
+
+pub fn predict_en_typo(raw: &str) -> Option<String> {
+    if raw.len() < 5 || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    if raw.len() <= 5 && raw.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+
+    let lower = raw.to_ascii_lowercase();
+    if EN_TECH_DICT.contains(&lower.as_str()) || is_en_mode_protected_word(&lower) {
+        return None;
+    }
+
+    let mut candidate: Option<&str> = None;
+    for &target in EN_TECH_DICT {
+        if damerau_levenshtein_is_1(&lower, target) {
+            if candidate.is_some_and(|c| c != target) {
+                return None;
+            }
+            candidate = Some(target);
+        }
+    }
+
+    let target = candidate?;
+    Some(apply_case_pattern(raw, target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damerau_levenshtein_cases() {
+        assert!(damerau_levenshtein_is_1("hóa", "khóa"));
+        assert!(damerau_levenshtein_is_1("khôg", "không"));
+        assert!(damerau_levenshtein_is_1("unikley", "unikey"));
+        assert!(damerau_levenshtein_is_1("githbu", "github"));
+        assert!(!damerau_levenshtein_is_1("unikey", "unikey"));
+        assert!(!damerau_levenshtein_is_1("abc", "abcdef"));
+    }
+
+    #[test]
+    fn vi_bigram_context_fixes_missing_letter_without_breaking_valid_phrases() {
+        assert_eq!(
+            predict_vi_context_word(Some("chìa"), "hóa", false).as_deref(),
+            Some("khóa")
+        );
+        assert_eq!(
+            predict_vi_context_word(Some("Chìa"), "hoá", true).as_deref(),
+            Some("khoá")
+        );
+        assert_eq!(
+            predict_vi_context_word(Some("mật"), "hẩu", false).as_deref(),
+            Some("khẩu")
+        );
+        assert_eq!(
+            predict_vi_context_word(Some("văn"), "hóa", false),
+            None
+        );
+        assert_eq!(
+            predict_vi_context_word(Some("tự"), "động", false),
+            None
+        );
+    }
+
+    #[test]
+    fn vi_invalid_syllable_missing_letter_repair() {
+        assert_eq!(
+            predict_vi_missing_letter("khôg", false).as_deref(),
+            Some("không")
+        );
+        assert_eq!(
+            predict_vi_missing_letter("Ngườ", false).as_deref(),
+            Some("Người")
+        );
+    }
+
+    #[test]
+    fn en_fuzzy_typo_fixes_unikley_and_preserves_case() {
+        assert_eq!(predict_en_typo("unikley").as_deref(), Some("unikey"));
+        assert_eq!(predict_en_typo("Unikley").as_deref(), Some("Unikey"));
+        assert_eq!(predict_en_typo("UNIKLEY").as_deref(), Some("UNIKEY"));
+        assert_eq!(predict_en_typo("githbu").as_deref(), Some("github"));
+        assert_eq!(predict_en_typo("github"), None);
+        assert_eq!(predict_en_typo("HTTPS"), None);
+    }
+}

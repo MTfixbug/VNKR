@@ -19,6 +19,7 @@ pub fn config_version() -> &'static str {
 pub const CONFIG_RELOAD_EVENT_NAME: &str = "Local\\VNKR_ConfigReload";
 
 pub const MAX_LOG_BYTES: u64 = 1_048_576;
+pub const MAX_CONFIG_BYTES: u64 = 262_144;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigLang {
     Vi,
@@ -84,6 +85,7 @@ pub struct AppConfig {
     pub diagnostic_log: bool,
     pub show_underline: bool,
     pub auto_check_update: bool,
+    pub smart_predict: bool,
     pub per_app: BTreeMap<String, ConfigLang>,
     pub per_site: BTreeMap<String, ConfigLang>,
     pub macros: BTreeMap<String, String>,
@@ -106,6 +108,7 @@ impl Default for AppConfig {
             diagnostic_log: false,
             show_underline: false,
             auto_check_update: true,
+            smart_predict: false,
             per_app: BTreeMap::new(),
             per_site: BTreeMap::new(),
             macros: BTreeMap::new(),
@@ -360,6 +363,7 @@ fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
         "diagnostic_log" => set_bool(&mut cfg.diagnostic_log, value),
         "show_underline" => set_bool(&mut cfg.show_underline, value),
         "auto_check_update" => set_bool(&mut cfg.auto_check_update, value),
+        "smart_predict" => set_bool(&mut cfg.smart_predict, value),
         "pause_auto_secs" => {
             if let Value::Int(n) = value {
                 cfg.pause_auto_secs = n;
@@ -415,6 +419,7 @@ impl AppConfig {
         let _ = writeln!(out, "diagnostic_log = {}", self.diagnostic_log);
         let _ = writeln!(out, "show_underline = {}", self.show_underline);
         let _ = writeln!(out, "auto_check_update = {}", self.auto_check_update);
+        let _ = writeln!(out, "smart_predict = {}", self.smart_predict);
 
         out.push_str("\n[per_app]\n");
         for (key, lang) in &self.per_app {
@@ -489,6 +494,12 @@ impl AppConfig {
     }
 
     pub fn load_from(path: &Path) -> Self {
+        let ok_size = fs::metadata(path)
+            .map(|m| m.len() <= MAX_CONFIG_BYTES)
+            .unwrap_or(false);
+        if !ok_size {
+            return Self::default();
+        }
         match fs::read_to_string(path) {
             Ok(contents) => Self::from_toml(&contents),
             Err(_) => Self::default(),
@@ -736,6 +747,29 @@ mod tests {
     }
 
     #[test]
+    fn smart_predict_toml_round_trip() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.smart_predict);
+        cfg.smart_predict = true;
+        let toml = cfg.to_toml();
+        assert!(toml.contains("smart_predict = true"));
+        let parsed = AppConfig::from_toml(&toml);
+        assert!(parsed.smart_predict);
+    }
+
+    #[test]
+    fn oversized_config_returns_default() {
+        let path = std::env::temp_dir().join("vnkr_test_oversized_config.toml");
+        let _ = fs::remove_file(&path);
+        let oversized = "enabled = false\n".repeat(20_000);
+        assert!(oversized.len() as u64 > MAX_CONFIG_BYTES);
+        fs::write(&path, oversized).expect("write oversized config");
+        let loaded = AppConfig::load_from(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(loaded, AppConfig::default());
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let cfg = AppConfig::default();
         assert!(cfg.enabled);
@@ -752,6 +786,7 @@ mod tests {
         assert!(!cfg.diagnostic_log);
         assert!(!cfg.show_underline);
         assert!(cfg.auto_check_update);
+        assert!(!cfg.smart_predict);
         assert!(cfg.per_app.is_empty());
         assert!(cfg.per_site.is_empty());
         assert!(cfg.macros.is_empty());

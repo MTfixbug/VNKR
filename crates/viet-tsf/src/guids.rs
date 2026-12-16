@@ -16,6 +16,12 @@ pub const GUID_DISPLAY_ATTR_VNKR: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d
 /// TSF language bar item GUID (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E604}`) — balanced taskbar icon.
 pub const GUID_LANGBAR_VNKR_MODE: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d2e_5c1a8f40e604);
 
+/// TSF preserved key GUID for `Alt + Z` toggle (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E605}`).
+pub const GUID_PRESERVEDKEY_ALT_Z: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d2e_5c1a8f40e605);
+
+/// TSF preserved key GUID for `Alt + \`` toggle (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E606}`).
+pub const GUID_PRESERVEDKEY_ALT_GRAVE: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d2e_5c1a8f40e606);
+
 /// Vietnamese language identifier (`vi-VN`).
 pub const LANGID_VIETNAMESE: u16 = 0x042A;
 
@@ -65,6 +71,14 @@ mod tests {
         assert_eq!(
             format_guid_braced(&GUID_LANGBAR_VNKR_MODE),
             "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E604}"
+        );
+        assert_eq!(
+            format_guid_braced(&GUID_PRESERVEDKEY_ALT_Z),
+            "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E605}"
+        );
+        assert_eq!(
+            format_guid_braced(&GUID_PRESERVEDKEY_ALT_GRAVE),
+            "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E606}"
         );
     }
 }

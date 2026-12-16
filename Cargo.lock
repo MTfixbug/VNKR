@@ -39,15 +39,15 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "viet-config"
-version = "1.6.6"
+version = "1.7.0"
 
 [[package]]
 name = "viet-engine"
-version = "1.6.6"
+version = "1.7.0"
 
 [[package]]
 name = "viet-setup"
-version = "1.6.6"
+version = "1.7.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "viet-tray"
-version = "1.6.6"
+version = "1.7.0"
 dependencies = [
  "viet-config",
  "windows",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "viet-tsf"
-version = "1.6.6"
+version = "1.7.0"
 dependencies = [
  "viet-config",
  "viet-engine",

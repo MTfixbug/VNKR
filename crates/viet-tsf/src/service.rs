@@ -35,6 +35,7 @@ use windows::Win32::UI::TextServices::{
     ITfSource, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
     ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
     TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_INVALID_COOKIE,
+    TF_MOD_ALT, TF_PRESERVEDKEY,
 };
 
 use crate::context::{
@@ -47,7 +48,9 @@ use crate::edit::{
     PeekWordBeforeCaretSession, RecomposeBeforeCaretSession, UndoLastSession,
     UpdateCompositionSession,
 };
-use crate::guids::GUID_DISPLAY_ATTR_VNKR;
+use crate::guids::{
+    GUID_DISPLAY_ATTR_VNKR, GUID_PRESERVEDKEY_ALT_GRAVE, GUID_PRESERVEDKEY_ALT_Z,
+};
 use crate::langbar::{LangBarHandle, VnkrLangBarButton};
 use crate::{dec_dll_ref, inc_dll_ref, DllRefGuard};
 
@@ -164,6 +167,8 @@ struct ServiceState {
     last_reload_ms: u64,
     last_site_host: Option<String>,
     suppress_recompose: bool,
+    preserved_hotkey: Option<ToggleHotkey>,
+    last_alt_toggle_ms: u64,
 }
 
 impl ServiceState {
@@ -194,6 +199,8 @@ impl ServiceState {
             last_reload_ms: 0,
             last_site_host: None,
             suppress_recompose: false,
+            preserved_hotkey: None,
+            last_alt_toggle_ms: 0,
         }
     }
 
@@ -237,8 +244,29 @@ fn to_engine_config(cfg: &AppConfig) -> EngineConfig {
         typo_repair: cfg.typo_repair,
         teencode: cfg.teencode,
         w_to_u_horn: cfg.w_to_u_horn,
+        smart_predict: cfg.smart_predict,
         pause_auto_secs: cfg.pause_auto_secs,
         macros: cfg.macros.clone(),
+    }
+}
+
+fn preserved_spec(hotkey: ToggleHotkey) -> Option<(GUID, TF_PRESERVEDKEY)> {
+    match hotkey {
+        ToggleHotkey::AltZ => Some((
+            GUID_PRESERVEDKEY_ALT_Z,
+            TF_PRESERVEDKEY {
+                uVKey: 'Z' as u32,
+                uModifiers: TF_MOD_ALT,
+            },
+        )),
+        ToggleHotkey::AltGrave => Some((
+            GUID_PRESERVEDKEY_ALT_GRAVE,
+            TF_PRESERVEDKEY {
+                uVKey: VK_OEM_3.0 as u32,
+                uModifiers: TF_MOD_ALT,
+            },
+        )),
+        ToggleHotkey::CtrlShift => None,
     }
 }
 
@@ -422,6 +450,46 @@ impl VietTextService {
 
     fn comp_sink(&self) -> Result<ITfCompositionSink> {
         unsafe { self.cast::<ITfCompositionSink>() }
+    }
+
+    fn sync_preserved_key(&self, unregister_only: bool) {
+        let (tm_opt, tid, prev_hk, target_hk) = {
+            let mut st = self.state.borrow_mut();
+            let target = if unregister_only {
+                None
+            } else {
+                Some(st.app_config.toggle_hotkey)
+            };
+            let prev = st.preserved_hotkey;
+            if prev == target {
+                return;
+            }
+            st.preserved_hotkey = target;
+            (st.thread_mgr.clone(), st.client_id, prev, target)
+        };
+
+        let Some(tm) = tm_opt else {
+            return;
+        };
+        let Ok(key_mgr) = tm.cast::<ITfKeystrokeMgr>() else {
+            return;
+        };
+
+        if let Some(old_hk) = prev_hk {
+            if let Some((guid, pk)) = preserved_spec(old_hk) {
+                unsafe {
+                    let _ = key_mgr.UnpreserveKey(&guid, &pk);
+                }
+            }
+        }
+        if let Some(new_hk) = target_hk {
+            if let Some((guid, pk)) = preserved_spec(new_hk) {
+                let desc: Vec<u16> = "VNKR Toggle".encode_utf16().collect();
+                unsafe {
+                    let _ = key_mgr.PreserveKey(tid, &guid, &pk, &desc);
+                }
+            }
+        }
     }
 
     fn sync_mode_ui(&self, mode: LangMode) {
@@ -620,6 +688,7 @@ impl ITfTextInputProcessor_Impl for VietTextService_Impl {
                 }
             }
 
+            self.sync_preserved_key(false);
             Ok(())
         }));
         res.unwrap_or(Ok(()))
@@ -627,6 +696,7 @@ impl ITfTextInputProcessor_Impl for VietTextService_Impl {
 
     fn Deactivate(&self) -> Result<()> {
         let res = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            self.sync_preserved_key(true);
             let (tm_opt, tid, cookie, lb_item) = {
                 let mut st = self.state.borrow_mut();
                 st.engine.reset();
@@ -687,6 +757,7 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     st.apply_focus_context();
                     st.engine.mode()
                 };
+                self.sync_preserved_key(false);
                 self.sync_mode_ui(mode);
             } else {
                 {
@@ -716,24 +787,30 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
             let alt_down = is_key_down_vk(VK_MENU.0 as i32)
                 || is_key_down_vk(VK_LMENU.0 as i32)
                 || is_key_down_vk(VK_RMENU.0 as i32)
-                || is_alt_vk(vk);
+                || is_alt_vk(vk)
+                || ((lparam.0 & (1 << 29)) != 0);
             let win_down = is_key_down_vk(VK_LWIN.0 as i32)
                 || is_key_down_vk(VK_RWIN.0 as i32)
                 || is_win_vk(vk);
 
-            let (hotkey_triggered, enabled, has_raw, has_undo, client_id) = {
+            let (hotkey_triggered, enabled, has_raw, has_undo, client_id, need_sync_pk) = {
                 let mut st = self.state.borrow_mut();
                 st.reload_config_if_needed(false);
                 let hk = st.app_config.toggle_hotkey;
                 let triggered = st.hotkey.on_key_down(hk, vk, alt_down, ctrl_down, win_down);
+                let need_sync = st.preserved_hotkey != Some(hk);
                 (
                     triggered,
                     st.app_config.enabled,
                     !st.engine.current_raw().is_empty(),
                     st.engine.has_pending_undo(),
                     st.client_id,
+                    need_sync,
                 )
             };
+            if need_sync_pk {
+                self.sync_preserved_key(false);
+            }
             let has_comp = self.comp_slot.borrow().is_some();
 
             if hotkey_triggered {
@@ -864,7 +941,8 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
             let alt_down = is_key_down_vk(VK_MENU.0 as i32)
                 || is_key_down_vk(VK_LMENU.0 as i32)
                 || is_key_down_vk(VK_RMENU.0 as i32)
-                || is_alt_vk(vk);
+                || is_alt_vk(vk)
+                || ((lparam.0 & (1 << 29)) != 0);
             let win_down = is_key_down_vk(VK_LWIN.0 as i32)
                 || is_key_down_vk(VK_RWIN.0 as i32)
                 || is_win_vk(vk);
@@ -883,19 +961,27 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
 
             if is_alt_hotkey {
                 self.commit_current_if_any(pic, client_id);
-                let new_mode = {
+                let toggled = {
                     let mut st = self.state.borrow_mut();
-                    let next = match st.engine.mode() {
-                        LangMode::Vi => LangMode::En,
-                        LangMode::En => LangMode::Vi,
-                    };
                     let now_ms = st.now_ms();
-                    st.engine.set_manual_mode(next, now_ms);
-                    let exe = st.exe_name.clone();
-                    st.logger.log_event(&exe, false, "hotkey_toggle", 0, "");
-                    next
+                    if now_ms.saturating_sub(st.last_alt_toggle_ms) < 40 {
+                        None
+                    } else {
+                        st.last_alt_toggle_ms = now_ms;
+                        st.suppress_recompose = true;
+                        let next = match st.engine.mode() {
+                            LangMode::Vi => LangMode::En,
+                            LangMode::En => LangMode::Vi,
+                        };
+                        st.engine.set_manual_mode(next, now_ms);
+                        let exe = st.exe_name.clone();
+                        st.logger.log_event(&exe, false, "hotkey_toggle", 0, "");
+                        Some(next)
+                    }
                 };
-                self.sync_mode_ui(new_mode);
+                if let Some(new_mode) = toggled {
+                    self.sync_mode_ui(new_mode);
+                }
                 return Ok(TRUE);
             }
 
@@ -1171,8 +1257,43 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
         res.unwrap_or(Ok(FALSE))
     }
 
-    fn OnPreservedKey(&self, _pic: Option<&ITfContext>, _rguid: *const GUID) -> Result<BOOL> {
-        let res = catch_unwind(AssertUnwindSafe(|| -> Result<BOOL> { Ok(FALSE) }));
+    fn OnPreservedKey(&self, pic: Option<&ITfContext>, rguid: *const GUID) -> Result<BOOL> {
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<BOOL> {
+            if rguid.is_null() {
+                return Ok(FALSE);
+            }
+            let guid = unsafe { *rguid };
+            let (matched, enabled, client_id) = {
+                let st = self.state.borrow();
+                let m = match st.app_config.toggle_hotkey {
+                    ToggleHotkey::AltZ => guid == GUID_PRESERVEDKEY_ALT_Z,
+                    ToggleHotkey::AltGrave => guid == GUID_PRESERVEDKEY_ALT_GRAVE,
+                    ToggleHotkey::CtrlShift => false,
+                };
+                (m, st.app_config.enabled, st.client_id)
+            };
+            if !matched || !enabled || is_password_or_disabled_context(pic) {
+                return Ok(FALSE);
+            }
+            self.commit_current_if_any(pic, client_id);
+            let new_mode = {
+                let mut st = self.state.borrow_mut();
+                let next = match st.engine.mode() {
+                    LangMode::Vi => LangMode::En,
+                    LangMode::En => LangMode::Vi,
+                };
+                let now_ms = st.now_ms();
+                st.last_alt_toggle_ms = now_ms;
+                st.suppress_recompose = true;
+                st.engine.set_manual_mode(next, now_ms);
+                let exe = st.exe_name.clone();
+                st.logger
+                    .log_event(&exe, false, "preserved_hotkey_toggle", 0, "");
+                next
+            };
+            self.sync_mode_ui(new_mode);
+            Ok(TRUE)
+        }));
         res.unwrap_or(Ok(FALSE))
     }
 }
@@ -1218,6 +1339,7 @@ impl ITfThreadMgrEventSink_Impl for VietTextService_Impl {
                 st.engine.mode()
             };
             *self.comp_slot.borrow_mut() = None;
+            self.sync_preserved_key(false);
             self.sync_mode_ui(mode);
         }));
         Ok(())
@@ -1314,8 +1436,10 @@ mod tests {
 
         cfg.w_to_u_horn = false;
         cfg.pause_auto_secs = 9;
+        cfg.smart_predict = true;
         let mapped = to_engine_config(&cfg);
         assert!(!mapped.w_to_u_horn);
+        assert!(mapped.smart_predict);
         assert_eq!(mapped.pause_auto_secs, 9);
     }
 

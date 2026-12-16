@@ -6,7 +6,7 @@
 
 **Bộ gõ tiếng Việt Telex cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
 
-[![Release](https://img.shields.io/badge/version-v1.6.6-C84B31)](https://github.com/MTfixbug/VNKR/releases)
+[![Release](https://img.shields.io/badge/version-v1.7.0-C84B31)](https://github.com/MTfixbug/VNKR/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](https://github.com/MTfixbug/VNKR)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](https://github.com/MTfixbug/VNKR)
 
@@ -30,19 +30,19 @@
 
 | Tệp | Dùng cho |
 |---|---|
-| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`1.85 MB`), có giao diện đồ họa và chế độ dòng lệnh |
+| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`1.9 MB`), có giao diện đồ họa và chế độ dòng lệnh |
 
 Chỉ tải từ trang [Releases](https://github.com/MTfixbug/VNKR/releases) của repo này.
 
 **Yêu cầu:** Windows 11 (64-bit). Cần quyền Administrator một lần để đăng ký bộ gõ vào hệ thống.
 
-**Kiểm tra file tải về (`v1.6.6`):**
+**Kiểm tra file tải về (`v1.7.0`):**
 
 ```powershell
 Get-FileHash .\VNKR-Setup.exe -Algorithm SHA256
 ```
 
-SHA256 chính thức của `VNKR-Setup.exe` (`v1.6.6`, `1,939,968 bytes`): `9EFCF5A411DDB1A3C477CE249E61C576328EB67B4FE9D9A5C7F88B6AD49646F6`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
+SHA256 chính thức của `VNKR-Setup.exe` (`v1.7.0`, `1,992,704 bytes`): `46F3EF7BDED0FC0EE50DF91948F4939A14A0A94AED3D701185C969E1A31E2C6B`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
 
 > **Windows SmartScreen cảnh báo "unknown publisher"?** File phát hành hiện chưa gắn chữ ký số. Sau khi đối chiếu mã băm khớp, chọn *More info*, rồi *Run anyway*.
 
@@ -130,7 +130,8 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 - Đảo phụ âm cuối: `trườgn` ra `trường`, `miếgn` ra `miếng`.
 - Thiếu mũ `ê` trong cụm `ie`: `viecj` ra `việc`.
 - Sửa dấu từ đã chốt: `sữa`, Space, Backspace, `r` ra `sửa`.
-- Chỉ áp dụng khi kết quả sau sửa là âm tiết tiếng Việt hợp lệ, không động vào từ tiếng Anh hợp lệ.
+- **Đoán từ và sửa lỗi theo ngữ cảnh (tùy chọn tắt mặc định):** Khi bật **Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)** trong Cài đặt → Nâng cao, VNKR phân tích cụm 2 từ tiếng Việt và từ điển Anh/Tech để sửa chữ thiếu ký tự theo ngữ cảnh (`chìa hóa` → `chìa khóa`, `điện thọi` → `điện thoại`, `khôg` → `không`, `unikley` → `unikey`) mà vẫn giữ nguyên các cụm hợp lệ (`văn hóa`, `hóa học`).
+- Chỉ áp dụng khi kết quả sau sửa là âm tiết hoặc từ hợp lệ, không động vào từ đúng.
 
 ### Tiếng Anh và code
 
@@ -158,7 +159,7 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 | Phím tắt | Ghi chú |
 |---|---|
 | `Ctrl + Shift` (mặc định) | Chỉ kích hoạt khi bấm và nhả sạch hai phím, không nhầm với `Ctrl+Shift+C`, `Ctrl+Shift+V`, `Ctrl+Shift+Esc` |
-| `Alt + Z` | Chọn trong Cài đặt |
+| `Alt + Z` | Chọn trong Cài đặt (đăng ký TSF Preserved Key; lưu ý tắt phím tắt Overlay `Alt + Z` trong NVIDIA App nếu bị phần mềm GPU chặn trước) |
 | ``Alt + ` `` | Chọn trong Cài đặt |
 | `Win + Space` | Phím hệ thống Windows, dùng để chọn bàn phím VNKR |
 
@@ -189,6 +190,7 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 - Không xử lý phím trong ô mật khẩu và ngữ cảnh bị vô hiệu hóa của Windows.
 - Log chẩn đoán tắt mặc định. Khi bật, log ghi cục bộ tại `%LOCALAPPDATA%\VNKR\diagnostic.log`, tự xoay vòng khi vượt 1 MB.
 - Lõi xử lý ngôn ngữ (`viet-engine`) dùng `#![forbid(unsafe_code)]`, tách hoàn toàn khỏi lớp Win32 và COM.
+- Cơ chế cập nhật chỉ chấp nhận HTTPS (TLS 1.2/1.3) từ repo `MTfixbug/VNKR`, bắt buộc đối chiếu SHA-256 với `SHA256SUMS.txt` và lưu tệp cài tạm trong `%LOCALAPPDATA%\VNKR\updates` thay vì thư mục tạm dùng chung; các tệp EXE khóa `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` chống DLL hijacking.
 - Bộ cài yêu cầu quyền Administrator vì phải ghi vào `HKLM` và `C:\Program Files\VNKR`. Bộ gõ sau đó chạy ở quyền người dùng thường.
 
 ---
@@ -201,7 +203,8 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 | Chữ nhảy loạn, mất ký tự | Hai bộ gõ chạy cùng lúc | Thoát UniKey, EVKey và tắt khởi động cùng Windows của chúng |
 | Từ tiếng Anh bị thêm dấu | Từ không nằm trong danh sách bảo vệ | Bấm `Esc` trước khi gõ Space để lấy lại phím gốc. Với ứng dụng hoặc website gõ nhiều tiếng Anh, đặt `En` trong `[per_app]` hoặc `[per_site]` |
 | `w` đầu từ ra `ư` | Tùy chọn `w_to_u_horn` bật mặc định | Tắt trong Cài đặt, Nâng cao, **Gõ w đứng đầu ra ư** |
-| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_6_6.dll` |
+| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_7_0.dll` |
+| `Alt + Z` không đổi sang English | `NVIDIA App` hoặc phần mềm overlay khác đang chiếm tổ hợp `Alt + Z` toàn hệ thống | Đổi phím tắt overlay trong NVIDIA App, hoặc chọn `Ctrl + Shift` / ``Alt + ` `` trong Cài đặt |
 | Cần gửi log khi báo lỗi | | Bật Nâng cao, **Ghi log chẩn đoán**, tái hiện lỗi, rồi đính kèm `diagnostic.log` vào issue |
 
 Chưa có trong bảng? [Tìm trong Issues](https://github.com/MTfixbug/VNKR/issues?q=is%3Aissue) trước, rồi mở issue mới kèm tên ứng dụng đang gõ và các phím bạn bấm.
@@ -235,7 +238,7 @@ Yêu cầu Rust (`x86_64-pc-windows-gnu`) và w64devkit.
 
 ```powershell
 . .\scripts\env.ps1                          # nạp Rust và MinGW
-cargo test --workspace --release             # chạy toàn bộ test (80/80)
+cargo test --workspace --release             # chạy toàn bộ test (96/96)
 cargo clippy --workspace --all-targets -- -D warnings
 .\scripts\build-installer.ps1                # tạo dist\VNKR-Setup.exe
 ```
