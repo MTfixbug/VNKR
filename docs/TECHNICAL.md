@@ -1,0 +1,197 @@
+# Tài liệu Kỹ thuật VNKR (`1.6.5`)
+
+Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
+
+---
+
+## 1. Tổng quan kiến trúc
+
+**VNKR** là bộ gõ tiếng Việt Telex (Unicode) viết bằng **Rust** (`edition = 2021`, target `x86_64-pc-windows-gnu` liên kết tĩnh không phụ thuộc `.NET` hay MinGW runtime DLL), tích hợp với Windows 11 qua **Text Services Framework (TSF)** dưới dạng In-Process COM Server (`Apartment` threading).
+
+- **Tách lớp xử lý:** Lõi ngôn ngữ (`viet-engine`, `#![forbid(unsafe_code)]`) và lớp cấu hình (`viet-config`, thuần `std`) tách hoàn toàn khỏi lớp Win32/COM (`viet-tsf`, `viet-tray`, `viet-setup`).
+- **Hỗ trợ AppContainer / UWP / Admin:** Bộ cài cấp quyền đọc-thực thi cho `*S-1-15-2-1` (AppContainer) và đăng ký TSF categories chuẩn (`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`, `GUID_TFCAT_TIPCAP_SECUREMODE`, `GUID_TFCAT_TIPCAP_COMLESS`, `GUID_TFCAT_TIPCAP_UIELEMENTENABLED`, ...), cho phép gõ trong Win32, Chromium/Firefox, Electron, UWP, Windows Terminal và app chạy quyền Administrator.
+
+---
+
+## 2. Cấu trúc mã nguồn (Repository Structure)
+
+```text
+VNKR/
+├── Cargo.toml                         # Workspace 5 crate + profile release (opt-level=3, thin LTO, strip symbols)
+├── Cargo.lock                         # Khóa phiên bản phụ thuộc (windows 0.58, ...)
+├── README.md                          # Tổng quan, hướng dẫn cài đặt, sử dụng và xử lý sự cố
+├── .cargo/config.toml                 # Target mặc định x86_64-pc-windows-gnu
+├── assets/
+│   ├── logo.ico                       # Icon nhúng vào DLL/EXE
+│   ├── logo.png / logo.jpg            # Logo gốc VNKR
+├── scripts/
+│   ├── env.ps1                        # Nạp RUSTUP_HOME, CARGO_HOME, PATH (Rust + w64devkit)
+│   ├── build-installer.ps1            # Build viet-tsf, viet-tray, viet-setup -> dist\VNKR-Setup.exe
+│   ├── install.ps1                    # Script hỗ trợ cài đặt phát triển
+│   └── uninstall.ps1                  # Script hỗ trợ gỡ cài đặt phát triển
+├── docs/
+│   ├── TECHNICAL.md                   # Tài liệu kiến trúc & thông số kỹ thuật (tệp này)
+│   ├── SPEC.md                        # Đặc tả kiến trúc ban đầu
+│   └── tasks/                         # Hồ sơ audit & QA qua các mốc phát triển
+└── crates/
+    ├── viet-engine/                   # [Pure Rust, #![forbid(unsafe_code)]] Lõi xử lý Telex & ngôn ngữ
+    │   ├── Cargo.toml
+    │   ├── src/
+    │   │   ├── lib.rs                 # TelexEngine state machine, macro, auto-switch, try_recompose_word
+    │   │   ├── telex.rs               # Biến đổi Telex, TelexOptions, reconstruct_telex_from_unicode
+    │   │   ├── phonology.rs           # Phân tích âm tiết tiếng Việt, tone index, kiểm tra hợp lệ & Teencode
+    │   │   ├── typo.rs                # Sửa lỗi gõ nhanh Mức 2 (repair_fast_typo)
+    │   │   └── shield.rs              # IT/Code Shield & từ điển nhận diện tiếng Anh
+    │   └── tests/
+    │       ├── bench_15_criteria.rs   # Benchmark hiệu năng thực tế & độ chính xác lõi
+    │       ├── cc_review_qa.rs        # Test hồi quy EN mode, qu/gi, biên nguyên âm
+    │       ├── corpus_en_vi.rs        # Corpus >200 âm tiết Việt, >150 thuật ngữ Anh/IT, fuzz 100k phím
+    │       ├── heavy_qa.rs            # Test Backspace, Teencode, IT Shield, fuzz 50k phím
+    │       ├── v1_5_1_torture.rs      # Test chữ hoa, từ nối gạch ngang, lặp phụ âm tiếng Anh
+    │       └── v1_5_regressions.rs    # Test hàng phím số QWERTY, as -> á, free-order Telex
+    ├── viet-config/                   # [Pure std] Quản lý cấu hình & log chẩn đoán
+    │   ├── Cargo.toml
+    │   └── src/
+    │       └── lib.rs                 # AppConfig, ConfigLang, ToggleHotkey, TOML parser/writer nguyên tử, ConfigWatcher, DiagnosticLogger
+    ├── viet-tsf/                      # [cdylib COM DLL] Cầu nối Windows 11 Text Services Framework
+    │   ├── Cargo.toml
+    │   └── src/
+    │       ├── lib.rs                 # DllMain, DllGetClassObject, DllCanUnloadNow, DllRegisterServer/UnregisterServer
+    │       ├── factory.rs             # COM IClassFactory (VietClassFactory)
+    │       ├── guids.rs               # CLSID, Profile GUID, DisplayAttr GUID, LangBar GUID, LANGID, WM_APP_MODE_CHANGED
+    │       ├── register.rs            # Ghi/xóa HKLM CLSID, RegisterProfile (US QWERTY substitute), TSF categories
+    │       ├── service.rs             # VietTextService, HotkeyTracker, ITfKeyEventSink, ITfCompositionSink, ITfThreadMgrEventSink
+    │       ├── edit.rs                # 7 lớp ITfEditSession thao tác văn bản, selection & caret trong TSF
+    │       ├── display_attr.rs        # ITfDisplayAttributeProvider & TF_LS_NONE (ẩn gạch dưới)
+    │       ├── langbar.rs             # ITfLangBarItemButton vẽ icon V/E trên thanh ngôn ngữ Windows
+    │       └── context.rs             # Lấy tên .exe, domain trình duyệt, kiểm tra password/disabled, đọc Event config
+    ├── viet-tray/                     # [Win32 GUI EXE] Ứng dụng khay hệ thống & Cài đặt
+    │   ├── Cargo.toml
+    │   ├── build.rs                   # Biên dịch resource (.rc + manifest PerMonitorV2) qua windres
+    │   ├── viet-tray.rc / .manifest
+    │   └── src/
+    │       ├── main.rs                # System Tray icon V/E, menu, Named Mutex, ConfigReload Event
+    │       ├── settings_ui.rs         # Cửa sổ Cài đặt Win32 thuần (Thu gọn / Mở rộng, Owner-Draw)
+    │       ├── autostart.rs           # Đồng bộ khóa HKCU\...\Run\VNKR
+    │       └── format.rs              # Parse/format multiline Macros, Per-App, Per-Site
+    └── viet-setup/                    # [Win32 GUI/CLI EXE] Bộ cài & gỡ cài đặt đơn tệp (UAC)
+        ├── Cargo.toml
+        ├── build.rs                   # Nhúng target/release/viet_tsf.dll, viet-tray.exe, logo.ico + UAC manifest
+        ├── viet-setup.rc / .manifest
+        └── src/
+            ├── lib.rs                 # Re-export module ops phục vụ unit test
+            ├── ops.rs                 # Install/uninstall, UWP ACL (icacls), regsvr32, xử lý file khóa, dọn bản cũ
+            └── main.rs                # Giao diện Win32 bộ cài & bộ phân tích tham số CLI
+```
+
+---
+
+## 3. Luồng xử lý & Giao diện COM/TSF
+
+### 3.1 Luồng xử lý phím bấm
+1. **Lọc ngữ cảnh & phím nóng (`OnTestKeyDown` / `OnKeyDown`):**
+   - Kiểm tra `ES_PASSWORD` (`0x0020`) và các compartment TSF (`GUID_COMPARTMENT_KEYBOARD_DISABLED`, `GUID_COMPARTMENT_EMPTYCONTEXT`); tại ô mật khẩu engine lập tức reset và trả `FALSE`.
+   - `HotkeyTracker` theo dõi phím nóng `Ctrl + Shift` (chỉ kích hoạt khi nhả sạch phím mà không có phím phụ khác như `Ctrl+Shift+C`), hoặc `Alt + Z` / ``Alt + ` ``.
+   - `is_ctrl_vk` / `is_alt_vk` / `is_win_vk` và các phím điều hướng/commit (`Tab`, `Home`, `End`, mũi tên, `Delete`) kết thúc composition sạch trước khi nhường phím cho ứng dụng.
+2. **Bảo vệ vùng chọn (`Ctrl+A` / bôi đen):**
+   - Khi nhấn `Backspace` hoặc gõ đè trong lúc đang có composition (`has_raw || has_comp`), `HasNonEmptySelectionSession` kiểm tra `!range.IsEmpty(ec)`. Nếu có vùng chọn, `abandon_composition_preserving_selection` reset engine và gọi `EndCompositionSession` mà **không** đặt caret về cuối từ, trả phím cho ứng dụng xóa toàn bộ vùng chọn.
+3. **Xử lý `Enter` (`VK_RETURN`) khi đang ghép dở từ:**
+   - Khi đang có buffer/composition chưa commit và không có vùng chọn, `OnTestKeyDown` giữ `VK_RETURN` (`TRUE`); `OnKeyDown` gọi `commit_current_if_any` (chạy đồng bộ `CommitCompositionSession` để kết thúc composition và bỏ qua `SetText`/`set_caret_at_end` nếu chuỗi trong range đã khớp) rồi phát lại `VK_RETURN` qua `replay_enter_key` (`SendInput`, fallback `PostMessageW`), giúp ứng dụng chat Electron/Chromium (như Zalo) nhận `Enter` với `isComposing == false`.
+4. **Chuẩn hóa QWERTY & tái dựng dấu từ đã chốt:**
+   - Dịch phím bằng `ToUnicodeEx(..., us_qwerty_hkl())` kết hợp `is_legacy_vi_layout_active()` để hàng số `1–0` không bị biến dạng.
+   - Khi buffer rỗng ngay sau từ tiếng Việt trước con trỏ, `try_recompose_word` kết hợp `PeekWordBeforeCaretSession` và `RecomposeBeforeCaretSession` cho phép lùi lại sửa dấu trực tiếp (`sữa + r → sửa`).
+
+### 3.2 Giao diện COM & 7 `ITfEditSession`
+- **COM Interfaces trong `viet-tsf`:**
+  - `VietClassFactory`: `IClassFactory` (`CreateInstance`, `LockServer`).
+  - `VietTextService`: `ITfTextInputProcessor`, `ITfTextInputProcessorEx`, `ITfKeyEventSink`, `ITfCompositionSink`, `ITfThreadMgrEventSink`, `ITfDisplayAttributeProvider`.
+  - `VnkrLangBarButton`: `ITfLangBarItem`, `ITfLangBarItemButton`, `ITfSource`.
+  - `VnkrDisplayAttributeInfo` / `VnkrEnumDisplayAttributeInfo`: `ITfDisplayAttributeInfo`, `IEnumTfDisplayAttributeInfo`.
+- **7 lớp `ITfEditSession` ([crates/viet-tsf/src/edit.rs](../crates/viet-tsf/src/edit.rs)):**
+  1. `UpdateCompositionSession`: tạo hoặc cập nhật chuỗi đang ghép, gắn `GUID_DISPLAY_ATTR_VNKR` (`TF_LS_NONE` khi `show_underline = false`) và đặt caret cuối từ.
+  2. `CommitCompositionSession`: kiểm tra text hiện có (tối đa 64 UTF-16 units), chỉ ghi đè khi khác và gọi `EndComposition`.
+  3. `EndCompositionSession`: kết thúc composition hiện tại mà giữ nguyên selection.
+  4. `UndoLastSession`: hoàn nguyên về từ gốc ngay sau khi tự chuyển hoặc sai chính tả.
+  5. `PeekWordBeforeCaretSession`: đọc lùi tối đa 16 UTF-16 units trước con trỏ để phục vụ sửa dấu từ đã chốt.
+  6. `RecomposeBeforeCaretSession`: thay thế từ đã chốt ngay trước con trỏ bằng composition mới.
+  7. `HasNonEmptySelectionSession`: truy vấn `!range.IsEmpty(ec)` qua `TF_ES_SYNC | TF_ES_READ`.
+
+---
+
+## 4. Định danh GUID & Giao tiếp IPC
+
+| Thành phần | Giá trị / Định danh | Nguồn |
+|---|---|---|
+| COM CLSID (`CLSID_VIET_RUST_IME`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Language Profile GUID (`GUID_PROFILE_VIET_RUST_IME`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Display Attribute GUID (`GUID_DISPLAY_ATTR_VNKR`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E603}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Language Bar Item GUID (`GUID_LANGBAR_VNKR_MODE`) | `{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E604}` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| `LANGID_VIETNAMESE` | `0x042A` (`vi-VN`, substitute layout `0x04090409`) | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Tray Window Class (`TRAY_WINDOW_CLASS`) | `"VNKRTrayClass"` | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Mode Sync Window Message (`WM_APP_MODE_CHANGED`) | `WM_APP + 101` (`wParam`: `1` = Vi, `0` = En) | [guids.rs](../crates/viet-tsf/src/guids.rs) |
+| Tray Single-Instance Mutex | `"Local\\VNKR_TrayMutex"` | [main.rs](../crates/viet-tray/src/main.rs) |
+| Config Reload Named Event | `"Local\\VNKR_ConfigReload"` | [viet-config](../crates/viet-config/src/lib.rs) |
+
+---
+
+## 5. Cấu hình và Registry
+
+### 5.1 Danh sách khóa trong `%LOCALAPPDATA%\VNKR\config.toml`
+
+| Khóa | Kiểu | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `enabled` | `bool` | `true` | Bật/tắt xử lý bộ gõ tiếng Việt |
+| `auto_switch` | `bool` | `true` | Tự động chuyển sang English khi gõ từ 2 từ tiếng Anh liên tiếp |
+| `pause_auto_secs` | `u64` | `5` | Số giây tạm dừng auto-switch sau khi tự đổi chế độ hoặc bấm Undo |
+| `modern_orthography` | `bool` | `false` | `false`: đặt dấu kiểu cũ (`hòa`, `thúy`); `true`: kiểu mới (`hoà`, `thuý`) |
+| `spell_check` | `bool` | `true` | Kiểm tra hợp lệ âm vị học tiếng Việt |
+| `restore_on_invalid` | `bool` | `true` | Trả về phím gốc nếu âm tiết không hợp lệ |
+| `typo_repair` | `bool` | `true` | Sửa lỗi gõ nhanh Mức 2 (`trườgn`, `viecj`) |
+| `teencode` | `bool` | `true` | Cho phép từ Teencode (`ziệc`, `zậy`, `đc`, `dzô`...) |
+| `w_to_u_horn` | `bool` | `true` | Nhấn `w` đứng đầu từ chuyển thành `ư` |
+| `toggle_hotkey` | `string` | `"CtrlShift"` | Phím tắt chuyển Anh/Việt: `"CtrlShift"`, `"AltZ"`, `"AltGrave"` |
+| `auto_start` | `bool` | `true` | Khởi động `vnkr-tray.exe` cùng Windows |
+| `diagnostic_log` | `bool` | `false` | Ghi log chẩn đoán cục bộ tại `%LOCALAPPDATA%\VNKR\diagnostic.log` (`MAX_LOG_BYTES = 1_048_576`) |
+| `show_underline` | `bool` | `false` | `false`: ẩn nét gạch dưới khi đang gõ; `true`: hiện gạch dưới TSF chuẩn |
+| `[per_app]` | `Table<exe, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên `.exe` (vd `code.exe = "En"`) |
+| `[per_site]` | `Table<host, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên miền trình duyệt (vd `github.com = "En"`) |
+| `[macros]` | `Table<key, value>` | `{}` | Bảng từ gõ tắt (hỗ trợ đa dòng `\n` và đường dẫn Windows) |
+
+### 5.2 Tệp cài đặt & Khóa Registry
+- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_6_5.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
+- **Registry:**
+  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_6_5.dll` (`ThreadingModel = Apartment`).
+  - `HKLM\SOFTWARE\Microsoft\CTF\TIP\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` → LanguageProfile `0x0000042A` (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}`) và các TSF categories.
+  - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VNKR` → metadata cài đặt và gỡ cài đặt trong Settings Windows.
+  - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`VNKR`) → tự khởi động khay hệ thống khi bật `auto_start`.
+
+---
+
+## 6. Build, Kiểm thử & Checksum bản `1.6.5`
+
+```powershell
+. .\scripts\env.ps1
+cargo test --workspace --release
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --release -p viet-engine --test bench_15_criteria -- --nocapture
+.\scripts\build-installer.ps1
+```
+
+- **Kết quả kiểm thử (`1.6.5`):** `80 passed; 0 failed` (`viet-config`: 19, `viet-engine` unit: 14, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `viet-setup`: 4, `viet-tray`: 3, `viet-tsf`: 11); `clippy -D warnings` sạch (`0` lỗi).
+- **Tài nguyên tiến trình nền (`vnkr-tray.exe`):** `1.70 MB` Private / `11.17 MB` Working Set.
+
+| Tệp (`1.6.5`) | Kích thước | SHA256 |
+|---|---|---|
+| `dist\VNKR-Setup.exe` | `1,876,992 bytes` (`1.79 MB`) | `8B142CAE38F2440D60C58F6BC7DE7DF782533824AB3C2BBD97642775C52A0BD8` |
+| `vnkr_tsf_1_6_5.dll` | `521,728 bytes` | `6EDD1D456D5A567BD0B11FA8E4FE4DA0302F337C28BED94B183D56CB11C4EC62` |
+| `vnkr-tray.exe` | `563,200 bytes` | `413D6625259A7E942D69413F6D130E40C378A6F5E578A329E3A534932122D63C` |
+
+---
+
+## 7. Lịch sử phiên bản
+
+- **1.6.5:** Sửa lỗi nhấn `Enter` khi đang gõ dở chưa bấm `Space` trên Zalo/Electron/Chromium làm xuống dòng hoặc nhảy con trỏ về đầu đoạn (`OnTestKeyDown` giữ `VK_RETURN`, commit đồng bộ xong phát lại `SendInput`, bỏ qua `SetText`/`set_caret_at_end` thừa khi chuỗi trong composition đã khớp).
+- **1.6.3:** Sửa lỗi nhấn `Ctrl+A` rồi `Backspace`/`Delete` khi chưa bấm `Space` chỉ xóa 1 ký tự cuối; thêm `HasNonEmptySelectionSession`, sửa cờ `RequestEditSession` và bảo toàn vùng chọn khi kết thúc composition.
+- **1.6.2:** Tinh giản giao diện Win32 Cài đặt và Bộ cài; thêm tùy chọn `Hiện gạch dưới khi đang gõ` (`show_underline`, mặc định `false`).
+- **1.6.1:** Đổi tên chính thức sang **VNKR** (`CLSID` độc lập), dọn bản `VietRustIME` cũ, bỏ gạch dưới mặc định qua `ITfDisplayAttributeProvider`, thêm lùi sửa dấu từ đã chốt (`sữa + r → sửa`), cân đối icon `V`/`E` cho Tray & Language Bar.
+- **1.5.2 / 1.5.1 / 1.5.0:** Chuyển DLL theo tên phiên bản, dựng lại lõi Rust thuần, sửa `Ctrl+Shift` qua `OnTestKeyUp`, hoàn thiện IT/Code Shield và UI Win32 `PerMonitorV2`.
