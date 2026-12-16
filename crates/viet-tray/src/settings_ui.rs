@@ -1,9 +1,9 @@
-//! Pure Win32 Settings window for VNKR v1.7.1 (calm light theme, PerMonitorV2 DPI, native layout).
+//! Pure Win32 Settings window for VNKR v1.8.0 (calm light theme, PerMonitorV2 DPI, native layout).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
 
-use viet_config::{data_dir, AppConfig, ToggleHotkey};
+use viet_config::{data_dir, AppConfig, InputMethod, ToggleHotkey};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -65,9 +65,9 @@ const CLR_SEG_TEXT: u32 = 0x0055_4133; // #334155
 
 const LOGICAL_W: i32 = 540;
 const CARD_W: i32 = 500;
-const COMPACT_H: i32 = 328;
-const EXPANDED_H: i32 = 708;
-const FOOTER_COMPACT_Y: i32 = 278;
+const COMPACT_H: i32 = 364;
+const EXPANDED_H: i32 = 744;
+const FOOTER_COMPACT_Y: i32 = 314;
 
 const ID_LOGO: i32 = 100;
 const ID_TITLE: i32 = 101;
@@ -81,6 +81,9 @@ const ID_LBL_HOTKEY: i32 = 108;
 const ID_SEG_CTRLSHIFT: i32 = 109;
 const ID_SEG_ALTZ: i32 = 110;
 const ID_SEG_ALTGRAVE: i32 = 111;
+const ID_LBL_INPUT_METHOD: i32 = 112;
+const ID_SEG_TELEX: i32 = 113;
+const ID_SEG_VNI: i32 = 114;
 
 // Advanced card controls (visible when expanded)
 const ID_LBL_ADV: i32 = 120;
@@ -126,6 +129,7 @@ static IS_EXPANDED: AtomicBool = AtomicBool::new(false);
 static ANIM_STEP: AtomicI32 = AtomicI32::new(0);
 static HOVERED_BTN: AtomicI32 = AtomicI32::new(0);
 static SELECTED_HOTKEY: AtomicU8 = AtomicU8::new(0);
+static SELECTED_INPUT_METHOD: AtomicU8 = AtomicU8::new(0);
 
 #[inline]
 fn s(px: i32) -> i32 {
@@ -364,6 +368,11 @@ fn populate_controls(hwnd: HWND) {
         ToggleHotkey::AltGrave => 2u8,
     };
     SELECTED_HOTKEY.store(idx, Ordering::Relaxed);
+    let method_idx = match cfg.input_method {
+        InputMethod::Telex => 0u8,
+        InputMethod::Vni => 1u8,
+    };
+    SELECTED_INPUT_METHOD.store(method_idx, Ordering::Relaxed);
 
     set_edit_text(hwnd, ID_EDIT_MACROS, &format_macros(&cfg.macros));
     set_edit_text(hwnd, ID_EDIT_PER_APP, &format_lang_map(&cfg.per_app));
@@ -390,6 +399,10 @@ fn save_from_controls(hwnd: HWND) {
         1 => ToggleHotkey::AltZ,
         2 => ToggleHotkey::AltGrave,
         _ => ToggleHotkey::CtrlShift,
+    };
+    cfg.input_method = match SELECTED_INPUT_METHOD.load(Ordering::Relaxed) {
+        1 => InputMethod::Vni,
+        _ => InputMethod::Telex,
     };
 
     cfg.macros = parse_macros(&get_edit_text(hwnd, ID_EDIT_MACROS));
@@ -428,9 +441,8 @@ unsafe fn draw_card(hdc: HDC, x: i32, y: i32, w: i32, h: i32, radius: i32) {
     SelectObject(hdc, old_br);
 }
 
-unsafe fn draw_segment_button(dis: &DRAWITEMSTRUCT, seg_idx: u8) {
+unsafe fn draw_segment_button(dis: &DRAWITEMSTRUCT, selected: bool) {
     let id = dis.CtlID as i32;
-    let selected = SELECTED_HOTKEY.load(Ordering::Relaxed) == seg_idx;
     let hovered = HOVERED_BTN.load(Ordering::Relaxed) == id;
     let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
 
@@ -497,15 +509,23 @@ unsafe fn draw_segment_button(dis: &DRAWITEMSTRUCT, seg_idx: u8) {
 unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
     let id = dis.CtlID as i32;
     if id == ID_SEG_CTRLSHIFT {
-        draw_segment_button(dis, 0);
+        draw_segment_button(dis, SELECTED_HOTKEY.load(Ordering::Relaxed) == 0);
         return;
     }
     if id == ID_SEG_ALTZ {
-        draw_segment_button(dis, 1);
+        draw_segment_button(dis, SELECTED_HOTKEY.load(Ordering::Relaxed) == 1);
         return;
     }
     if id == ID_SEG_ALTGRAVE {
-        draw_segment_button(dis, 2);
+        draw_segment_button(dis, SELECTED_HOTKEY.load(Ordering::Relaxed) == 2);
+        return;
+    }
+    if id == ID_SEG_TELEX {
+        draw_segment_button(dis, SELECTED_INPUT_METHOD.load(Ordering::Relaxed) == 0);
+        return;
+    }
+    if id == ID_SEG_VNI {
+        draw_segment_button(dis, SELECTED_INPUT_METHOD.load(Ordering::Relaxed) == 1);
         return;
     }
 
@@ -674,7 +694,7 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sub,
                 "STATIC",
-                "Phiên bản 1.7.1 · Vietnam Keyboard Rust · make by Tấn Phúc",
+                "Phiên bản 1.8.0 · Vietnam Keyboard Rust · make by Tấn Phúc",
                 WINDOW_EX_STYLE(0),
                 0,
                 [72, 39, 448, 18],
@@ -692,7 +712,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 ID_LBL_BASIC,
             );
             for (id, text, y) in [
-                (ID_CHK_ENABLED, "Bật bộ gõ tiếng Việt (Telex)", 99),
+                (ID_CHK_ENABLED, "Bật bộ gõ tiếng Việt", 99),
                 (
                     ID_CHK_AUTO_SWITCH,
                     "Bảo vệ từ tiếng Anh / Code và tự chuyển Anh / Việt",
@@ -719,10 +739,34 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sect,
                 "STATIC",
+                "KIỂU GÕ",
+                WINDOW_EX_STYLE(0),
+                0,
+                [36, 222, 136, 16],
+                ID_LBL_INPUT_METHOD,
+            );
+            for (id, label, x) in [
+                (ID_SEG_TELEX, "Telex", 180),
+                (ID_SEG_VNI, "VNI", 342),
+            ] {
+                create_ctrl(
+                    ctx_body,
+                    "BUTTON",
+                    label,
+                    WINDOW_EX_STYLE(0),
+                    (BS_OWNERDRAW as u32) | WS_TABSTOP.0,
+                    [x, 216, 158, 26],
+                    id,
+                );
+            }
+
+            create_ctrl(
+                ctx_sect,
+                "STATIC",
                 "PHÍM TẮT ANH / VIỆT",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 226, 136, 16],
+                [36, 262, 136, 16],
                 ID_LBL_HOTKEY,
             );
             for (id, label, x) in [
@@ -736,28 +780,28 @@ unsafe extern "system" fn settings_wnd_proc(
                     label,
                     WINDOW_EX_STYLE(0),
                     (BS_OWNERDRAW as u32) | WS_TABSTOP.0,
-                    [x, 220, 104, 26],
+                    [x, 256, 104, 26],
                     id,
                 );
             }
 
-            // Advanced Card (x=20..520, y=276..594)
+            // Advanced Card (x=20..520, y=312..682)
             create_ctrl(
                 ctx_sect,
                 "STATIC",
                 "TÙY CHỌN NÂNG CAO",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 287, 220, 16],
+                [36, 323, 220, 16],
                 ID_LBL_ADV,
             );
             for (id, text, col, y) in [
-                (ID_CHK_AUTO_START, "Khởi động cùng Windows", 0, 307),
-                (ID_CHK_W_TO_U_HORN, "Gõ w đứng đầu ra ư", 1, 307),
-                (ID_CHK_TEENCODE, "Hỗ trợ Teencode (ziệc, zậy, đc)", 0, 333),
-                (ID_CHK_SPELL_CHECK, "Kiểm tra chính tả tiếng Việt", 1, 333),
-                (ID_CHK_RESTORE_INVALID, "Trả phím gốc nếu sai chính tả", 0, 359),
-                (ID_CHK_DIAG_LOG, "Ghi log chẩn đoán (né mật khẩu)", 1, 359),
+                (ID_CHK_AUTO_START, "Khởi động cùng Windows", 0, 343),
+                (ID_CHK_W_TO_U_HORN, "Gõ w đứng đầu ra ư", 1, 343),
+                (ID_CHK_TEENCODE, "Hỗ trợ Teencode (ziệc, zậy, đc)", 0, 369),
+                (ID_CHK_SPELL_CHECK, "Kiểm tra chính tả tiếng Việt", 1, 369),
+                (ID_CHK_RESTORE_INVALID, "Trả phím gốc nếu sai chính tả", 0, 395),
+                (ID_CHK_DIAG_LOG, "Ghi log chẩn đoán (né mật khẩu)", 1, 395),
             ] {
                 let x = if col == 0 { 36 } else { 276 };
                 create_ctrl(
@@ -776,7 +820,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "Hiện gạch dưới khi đang gõ",
                 WINDOW_EX_STYLE(0),
                 (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
-                [36, 385, 228, 22],
+                [36, 421, 228, 22],
                 ID_CHK_SHOW_UNDERLINE,
             );
             create_ctrl(
@@ -785,7 +829,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "Tự kiểm tra cập nhật mới",
                 WINDOW_EX_STYLE(0),
                 (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
-                [276, 385, 228, 22],
+                [276, 421, 228, 22],
                 ID_CHK_AUTO_UPDATE,
             );
             create_ctrl(
@@ -794,7 +838,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)",
                 WINDOW_EX_STYLE(0),
                 (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
-                [36, 411, 468, 22],
+                [36, 447, 468, 22],
                 ID_CHK_SMART_PREDICT,
             );
 
@@ -804,7 +848,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "GÕ TẮT / MACRO (PHÍM = GIÁ TRỊ)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 443, 468, 16],
+                [36, 479, 468, 16],
                 ID_LBL_MACROS,
             );
             create_ctrl(
@@ -818,7 +862,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 462, 468, 66],
+                [36, 498, 468, 66],
                 ID_EDIT_MACROS,
             );
 
@@ -828,7 +872,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO APP (code.exe = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 538, 228, 16],
+                [36, 574, 228, 16],
                 ID_LBL_PER_APP,
             );
             create_ctrl(
@@ -837,7 +881,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO WEB (github.com = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [276, 538, 228, 16],
+                [276, 574, 228, 16],
                 ID_LBL_PER_SITE,
             );
             create_ctrl(
@@ -851,7 +895,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 557, 228, 76],
+                [36, 593, 228, 76],
                 ID_EDIT_PER_APP,
             );
             create_ctrl(
@@ -865,7 +909,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [276, 557, 228, 76],
+                [276, 593, 228, 76],
                 ID_EDIT_PER_SITE,
             );
 
@@ -921,7 +965,7 @@ unsafe extern "system" fn settings_wnd_proc(
             FillRect(hdc, &ps.rcPaint, canvas_br);
 
             // Basic Card
-            draw_card(hdc, 20, 68, CARD_W, 196, 12);
+            draw_card(hdc, 20, 68, CARD_W, 232, 12);
 
             // Subtle divider line inside Basic Card
             let div_pen = CreatePen(PS_SOLID, 1, COLORREF(CLR_DIVIDER));
@@ -931,12 +975,13 @@ unsafe extern "system" fn settings_wnd_proc(
             SelectObject(hdc, old_pen);
             let _ = DeleteObject(div_pen);
 
-            // Hotkey 3-segment track
+            // Input method 2-segment track + Hotkey 3-segment track
             let track_br = CreateSolidBrush(COLORREF(CLR_SEG_TRACK));
             let track_pen = CreatePen(PS_SOLID, 1, COLORREF(CLR_SEG_TRACK));
             let old_br = SelectObject(hdc, track_br);
             let old_tpen = SelectObject(hdc, track_pen);
-            let _ = RoundRect(hdc, s(176), s(217), s(504), s(249), s(8), s(8));
+            let _ = RoundRect(hdc, s(176), s(213), s(504), s(245), s(8), s(8));
+            let _ = RoundRect(hdc, s(176), s(253), s(504), s(285), s(8), s(8));
             SelectObject(hdc, old_tpen);
             SelectObject(hdc, old_br);
             let _ = DeleteObject(track_pen);
@@ -944,7 +989,7 @@ unsafe extern "system" fn settings_wnd_proc(
 
             // Advanced Card when expanded or animating open
             if IS_EXPANDED.load(Ordering::Relaxed) || ANIM_STEP.load(Ordering::Relaxed) > 0 {
-                draw_card(hdc, 20, 276, CARD_W, 370, 12);
+                draw_card(hdc, 20, 312, CARD_W, 370, 12);
             }
 
             let _ = EndPaint(hwnd, &ps);
@@ -958,6 +1003,7 @@ unsafe extern "system" fn settings_wnd_proc(
             let is_section = matches!(
                 cid,
                 ID_LBL_BASIC
+                    | ID_LBL_INPUT_METHOD
                     | ID_LBL_HOTKEY
                     | ID_LBL_ADV
                     | ID_LBL_MACROS
@@ -1022,6 +1068,16 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
+                ID_SEG_TELEX | ID_SEG_VNI => {
+                    let next_idx = if id == ID_SEG_VNI { 1u8 } else { 0u8 };
+                    SELECTED_INPUT_METHOD.store(next_idx, Ordering::Relaxed);
+                    for seg_id in [ID_SEG_TELEX, ID_SEG_VNI] {
+                        let c = get_ctrl(hwnd, seg_id);
+                        if !c.0.is_null() {
+                            let _ = InvalidateRect(c, None, false);
+                        }
+                    }
+                }
                 ID_SEG_CTRLSHIFT | ID_SEG_ALTZ | ID_SEG_ALTGRAVE => {
                     let next_idx = match id {
                         ID_SEG_ALTZ => 1u8,
@@ -1127,7 +1183,7 @@ pub fn show_settings_window(icon: HICON) {
     let x = ((screen_w - init_w) / 2).max(40);
     let y = ((screen_h - EXPANDED_H) / 2).max(40);
 
-    let title_w = to_wide_nul("VNKR 1.7.1 — Cài đặt");
+    let title_w = to_wide_nul("VNKR 1.8.0 — Cài đặt");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED,

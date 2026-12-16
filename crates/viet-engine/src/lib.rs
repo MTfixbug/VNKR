@@ -24,8 +24,8 @@ use shield::{
     is_en_mode_protected_word, is_english_context_function_word, is_it_keyword,
     is_it_structural_char, is_known_english_word, is_structural_it_token,
 };
-use telex::{apply_telex_with_options, reconstruct_telex_from_unicode, TelexOptions};
-use typo::repair_fast_typo;
+pub use telex::{apply_telex_with_options, reconstruct_telex_from_unicode, InputMethod, TelexOptions};
+use typo::repair_fast_typo_with_method;
 
 pub fn engine_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -40,6 +40,7 @@ pub enum LangMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
     pub enabled: bool,
+    pub input_method: InputMethod,
     /// `false` = old style (`hòa, thúy`), `true` = new style (`hoà, thuý`).
     pub modern_orthography: bool,
     pub spell_check: bool,
@@ -57,6 +58,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            input_method: InputMethod::Telex,
             modern_orthography: false,
             spell_check: true,
             restore_on_invalid: true,
@@ -145,6 +147,7 @@ impl TelexEngine {
         TelexOptions {
             modern_orthography: self.config.modern_orthography,
             w_to_u_horn: self.config.w_to_u_horn,
+            input_method: self.config.input_method,
         }
     }
 
@@ -238,7 +241,12 @@ impl TelexEngine {
         }
 
         // Token continuation vs boundary check:
-        if ch.is_ascii_alphabetic() {
+        let vni_digit_cont = self.config.input_method == InputMethod::Vni
+            && self.mode == LangMode::Vi
+            && !self.it_protected
+            && ch.is_ascii_digit()
+            && self.raw.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if ch.is_ascii_alphabetic() || vni_digit_cont {
             if self.raw.len() >= Self::MAX_TOKEN_LEN {
                 self.it_protected = true;
             }
@@ -297,7 +305,7 @@ impl TelexEngine {
                 state: WordState::Empty,
             };
         }
-        self.it_protected = is_structural_it_token(&self.raw)
+        self.it_protected = is_structural_it_for_method(&self.raw, self.config.input_method)
             || self.raw.chars().all(|c| !c.is_ascii_alphabetic());
         self.build_update_action()
     }
@@ -309,10 +317,14 @@ impl TelexEngine {
             return None;
         }
         let lower_ch = ch.to_ascii_lowercase();
-        if !matches!(
-            lower_ch,
-            's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w' | 'a' | 'e' | 'o' | 'd'
-        ) {
+        let valid_recompose_key = match self.config.input_method {
+            InputMethod::Telex => matches!(
+                lower_ch,
+                's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w' | 'a' | 'e' | 'o' | 'd'
+            ),
+            InputMethod::Vni => ch.is_ascii_digit(),
+        };
+        if !valid_recompose_key {
             return None;
         }
         if left_word.is_empty() || left_word.chars().count() > 12 {
@@ -343,7 +355,10 @@ impl TelexEngine {
             return None;
         }
 
-        if lower_ch != 'z' && !is_valid_vietnamese(&out.text, self.config.teencode) {
+        if (self.config.input_method == InputMethod::Telex && lower_ch != 'z'
+            || self.config.input_method == InputMethod::Vni && lower_ch != '0')
+            && !is_valid_vietnamese(&out.text, self.config.teencode)
+        {
             return None;
         }
 
@@ -395,7 +410,10 @@ impl TelexEngine {
         }
 
         // 2. Structural IT/Code Shield or built-in IT keyword
-        if was_it_protected || is_structural_it_token(&raw) || is_it_keyword(&lower) {
+        if was_it_protected
+            || is_structural_it_for_method(&raw, self.config.input_method)
+            || is_it_keyword(&lower)
+        {
             let mut switch_mode = None;
             if is_it_keyword(&lower) && self.mode == LangMode::Vi {
                 self.consecutive_en_words = self.consecutive_en_words.saturating_add(1);
@@ -482,7 +500,7 @@ impl TelexEngine {
     }
 
     fn build_update_action(&mut self) -> KeyAction {
-        if self.it_protected || is_structural_it_token(&self.raw) {
+        if self.it_protected || is_structural_it_for_method(&self.raw, self.config.input_method) {
             self.it_protected = true;
             return KeyAction::UpdateComposition {
                 text: self.raw.clone(),
@@ -617,27 +635,28 @@ impl TelexEngine {
 
         // Mức 2 fast-typing typo transposition & missing-circumflex repair
         if self.config.typo_repair {
-            if let Some(repaired) = repair_fast_typo(
+            if let Some(repaired) = repair_fast_typo_with_method(
                 raw,
                 &telex.text,
                 self.config.modern_orthography,
                 self.config.teencode,
+                self.config.input_method,
             ) {
                 return (repaired, None, CommitReason::TypoRepaired, 0);
             }
         }
 
         if self.config.smart_predict {
-            if let Some(predicted) =
-                predict::predict_vi_nonword_typo(&telex.text, self.config.modern_orthography)
-            {
-                return (predicted, None, CommitReason::TypoRepaired, 0);
-            }
             if let Some(predicted) = predict::predict_vi_context_word(
                 self.recent_words.last().map(String::as_str),
                 &telex.text,
                 self.config.modern_orthography,
             ) {
+                return (predicted, None, CommitReason::TypoRepaired, 0);
+            }
+            if let Some(predicted) =
+                predict::predict_vi_nonword_typo(&telex.text, self.config.modern_orthography)
+            {
                 return (predicted, None, CommitReason::TypoRepaired, 0);
             }
             if let Some(predicted) =
@@ -712,11 +731,12 @@ impl TelexEngine {
         }
 
         if self.config.typo_repair {
-            if let Some(repaired) = repair_fast_typo(
+            if let Some(repaired) = repair_fast_typo_with_method(
                 raw,
                 &telex.text,
                 self.config.modern_orthography,
                 self.config.teencode,
+                self.config.input_method,
             ) {
                 if has_vietnamese_diacritic(&repaired) {
                     return (
@@ -731,6 +751,32 @@ impl TelexEngine {
 
         (raw.to_string(), None, CommitReason::Normal, 0)
     }
+}
+
+#[inline]
+fn is_structural_it_for_method(raw: &str, method: InputMethod) -> bool {
+    if method == InputMethod::Telex {
+        return is_structural_it_token(raw);
+    }
+    if raw.is_empty() {
+        return false;
+    }
+    if raw.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let mut has_lower = false;
+    let mut saw_lower_then_upper = false;
+    for ch in raw.chars() {
+        if is_it_structural_char(ch) || ch == '.' || ch == '-' {
+            return true;
+        }
+        if ch.is_ascii_lowercase() {
+            has_lower = true;
+        } else if ch.is_ascii_uppercase() && has_lower {
+            saw_lower_then_upper = true;
+        }
+    }
+    saw_lower_then_upper
 }
 
 #[cfg(test)]

@@ -38,10 +38,18 @@ impl Cell {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InputMethod {
+    #[default]
+    Telex,
+    Vni,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelexOptions {
     pub modern_orthography: bool,
     pub w_to_u_horn: bool,
+    pub input_method: InputMethod,
 }
 
 impl Default for TelexOptions {
@@ -49,6 +57,7 @@ impl Default for TelexOptions {
         Self {
             modern_orthography: false,
             w_to_u_horn: true,
+            input_method: InputMethod::Telex,
         }
     }
 }
@@ -127,12 +136,16 @@ pub fn apply_telex(raw: &str, modern_orthography: bool) -> TelexOutput {
         TelexOptions {
             modern_orthography,
             w_to_u_horn: true,
+            input_method: InputMethod::Telex,
         },
     )
 }
 
-/// Apply free-order Telex transformation over a raw ASCII token with explicit options.
+/// Apply free-order Telex or VNI transformation over a raw ASCII token with explicit options.
 pub fn apply_telex_with_options(raw: &str, opts: TelexOptions) -> TelexOutput {
+    if opts.input_method == InputMethod::Vni {
+        return apply_vni_with_options(raw, opts);
+    }
     let modern_orthography = opts.modern_orthography;
     let mut cells: Vec<Cell> = Vec::with_capacity(raw.len());
     let mut active_tone = Tone::None;
@@ -488,6 +501,324 @@ pub fn apply_telex_with_options(raw: &str, opts: TelexOptions) -> TelexOutput {
     }
 }
 
+fn vni_tone_from_digit(d: char) -> Option<Tone> {
+    match d {
+        '1' => Some(Tone::Sac),
+        '2' => Some(Tone::Huyen),
+        '3' => Some(Tone::Hoi),
+        '4' => Some(Tone::Nga),
+        '5' => Some(Tone::Nang),
+        _ => None,
+    }
+}
+
+fn tone_to_vni_char(tone: Tone) -> Option<char> {
+    match tone {
+        Tone::None => None,
+        Tone::Sac => Some('1'),
+        Tone::Huyen => Some('2'),
+        Tone::Hoi => Some('3'),
+        Tone::Nga => Some('4'),
+        Tone::Nang => Some('5'),
+    }
+}
+
+fn apply_vni_with_options(raw: &str, opts: TelexOptions) -> TelexOutput {
+    let modern_orthography = opts.modern_orthography;
+    let mut cells: Vec<Cell> = Vec::with_capacity(raw.len());
+    let mut active_tone = Tone::None;
+    let mut last_tone_key: Option<char> = None;
+    let mut escaped_tone_key: Option<char> = None;
+    let mut d_escaped = false;
+    let mut circ_escaped = false;
+    let mut horn_escaped = false;
+    let mut breve_escaped = false;
+    let mut prev_raw_lower: Option<char> = None;
+
+    for raw_ch in raw.chars() {
+        let lower = raw_ch.to_ascii_lowercase();
+
+        // 1. VNI tone digits: 1-5, plus 0 to clear active tone
+        if let Some(tone) = vni_tone_from_digit(lower) {
+            let has_vowel = cells.iter().any(|c| c.is_vowel_cell());
+            if !has_vowel || escaped_tone_key == Some(lower) {
+                cells.push(Cell::plain(raw_ch));
+                prev_raw_lower = Some(lower);
+                continue;
+            }
+            if active_tone == tone
+                && last_tone_key == Some(lower)
+                && prev_raw_lower == Some(lower)
+            {
+                active_tone = Tone::None;
+                last_tone_key = None;
+                escaped_tone_key = Some(lower);
+                cells.push(Cell::plain(raw_ch));
+            } else {
+                active_tone = tone;
+                last_tone_key = Some(lower);
+                escaped_tone_key = None;
+            }
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        if lower == '0' {
+            if active_tone != Tone::None {
+                active_tone = Tone::None;
+                last_tone_key = None;
+            } else {
+                cells.push(Cell::plain(raw_ch));
+            }
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        // 2. VNI `9`: `d` -> `đ`
+        if lower == '9' {
+            if !d_escaped && !cells.is_empty() && cells[0].ch == 'd' {
+                if !cells[0].stroke_d
+                    && !cells[1..].iter().any(|c| c.ch == 'd')
+                    && can_stroke_d_across(&cells[1..])
+                {
+                    cells[0].stroke_d = true;
+                    prev_raw_lower = Some(lower);
+                    continue;
+                }
+                if cells[0].stroke_d && prev_raw_lower == Some('9') {
+                    cells[0].stroke_d = false;
+                    cells.push(Cell::plain(raw_ch));
+                    d_escaped = true;
+                    prev_raw_lower = Some(lower);
+                    continue;
+                }
+            }
+            cells.push(Cell::plain(raw_ch));
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        // 3. VNI `6`: circumflex `â`, `ê`, `ô`
+        if lower == '6' {
+            if !circ_escaped {
+                if prev_raw_lower == Some('6') {
+                    if let Some(pos) = cells.iter().rposition(|c| c.vmod == VowelMod::Circumflex) {
+                        cells[pos].vmod = VowelMod::None;
+                        circ_escaped = true;
+                        cells.push(Cell::plain(raw_ch));
+                        prev_raw_lower = Some(lower);
+                        continue;
+                    }
+                } else {
+                    let has_horn_breve = cells.iter().any(|c| c.vmod == VowelMod::HornBreve);
+                    if !has_horn_breve {
+                        if let Some(pos) = cells.iter().rposition(|c| {
+                            matches!(c.ch, 'a' | 'e' | 'o') && c.vmod == VowelMod::None
+                        }) {
+                            if can_double_circumflex_across(cells[pos].ch, &cells[pos + 1..]) {
+                                cells[pos].vmod = VowelMod::Circumflex;
+                                prev_raw_lower = Some(lower);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            cells.push(Cell::plain(raw_ch));
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        // 4. VNI `7`: horn `ơ`, `ư`, `ươ`
+        if lower == '7' {
+            if !horn_escaped {
+                if prev_raw_lower == Some('7')
+                    && cells
+                        .iter()
+                        .any(|c| c.vmod == VowelMod::HornBreve && matches!(c.ch, 'o' | 'u'))
+                {
+                    for c in &mut cells {
+                        if matches!(c.ch, 'o' | 'u') && c.vmod == VowelMod::HornBreve {
+                            c.vmod = VowelMod::None;
+                        }
+                    }
+                    horn_escaped = true;
+                    cells.push(Cell::plain(raw_ch));
+                    prev_raw_lower = Some(lower);
+                    continue;
+                }
+
+                let mut applied = false;
+                for i in 0..cells.len().saturating_sub(1) {
+                    if cells[i].ch == 'u'
+                        && cells[i + 1].ch == 'o'
+                        && !is_qu_u_at(&cells, i)
+                        && cells[i].vmod == VowelMod::None
+                        && cells[i + 1].vmod == VowelMod::None
+                    {
+                        if has_following_letter_after(&cells, i + 1) {
+                            cells[i].vmod = VowelMod::HornBreve;
+                        }
+                        cells[i + 1].vmod = VowelMod::HornBreve;
+                        applied = true;
+                        break;
+                    }
+                }
+                if !applied {
+                    for i in 0..cells.len().saturating_sub(1) {
+                        if cells[i].ch == 'u'
+                            && cells[i + 1].ch == 'a'
+                            && !is_qu_u_at(&cells, i)
+                            && cells[i].vmod == VowelMod::None
+                            && cells[i + 1].vmod == VowelMod::None
+                        {
+                            cells[i].vmod = VowelMod::HornBreve;
+                            applied = true;
+                            break;
+                        }
+                    }
+                }
+                if !applied {
+                    for i in (0..cells.len()).rev() {
+                        if is_qu_u_at(&cells, i) {
+                            continue;
+                        }
+                        if matches!(cells[i].ch, 'o' | 'u') && cells[i].vmod == VowelMod::None {
+                            cells[i].vmod = VowelMod::HornBreve;
+                            applied = true;
+                            break;
+                        }
+                    }
+                }
+                if applied {
+                    prev_raw_lower = Some(lower);
+                    continue;
+                }
+            }
+            cells.push(Cell::plain(raw_ch));
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        // 5. VNI `8`: breve `ă`, `oă`
+        if lower == '8' {
+            if !breve_escaped {
+                if prev_raw_lower == Some('8') {
+                    if let Some(pos) = cells
+                        .iter()
+                        .rposition(|c| c.ch == 'a' && c.vmod == VowelMod::HornBreve)
+                    {
+                        cells[pos].vmod = VowelMod::None;
+                        breve_escaped = true;
+                        cells.push(Cell::plain(raw_ch));
+                        prev_raw_lower = Some(lower);
+                        continue;
+                    }
+                } else {
+                    let mut applied = false;
+                    for i in 0..cells.len().saturating_sub(1) {
+                        if cells[i].ch == 'o'
+                            && cells[i + 1].ch == 'a'
+                            && cells[i].vmod == VowelMod::None
+                            && cells[i + 1].vmod == VowelMod::None
+                        {
+                            cells[i + 1].vmod = VowelMod::HornBreve;
+                            applied = true;
+                            break;
+                        }
+                    }
+                    if !applied {
+                        if let Some(pos) = cells
+                            .iter()
+                            .rposition(|c| c.ch == 'a' && c.vmod == VowelMod::None)
+                        {
+                            cells[pos].vmod = VowelMod::HornBreve;
+                            applied = true;
+                        }
+                    }
+                    if applied {
+                        prev_raw_lower = Some(lower);
+                        continue;
+                    }
+                }
+            }
+            cells.push(Cell::plain(raw_ch));
+            prev_raw_lower = Some(lower);
+            continue;
+        }
+
+        cells.push(Cell::plain(raw_ch));
+        prev_raw_lower = Some(lower);
+    }
+
+    let base_vowels: Vec<Option<BaseVowel>> = cells.iter().map(|c| c.to_base_vowel()).collect();
+    let mut tone_target_cell: Option<usize> = None;
+    if active_tone != Tone::None {
+        let mut syllable_vowels: Vec<(usize, BaseVowel)> = Vec::new();
+        for (i, bv_opt) in base_vowels.iter().enumerate() {
+            if let Some(bv) = *bv_opt {
+                if is_qu_u_at(&cells, i) || is_gi_i_at(&cells, i) {
+                    continue;
+                }
+                syllable_vowels.push((i, bv));
+            }
+        }
+        if syllable_vowels.is_empty() {
+            for (i, bv_opt) in base_vowels.iter().enumerate() {
+                if let Some(bv) = *bv_opt {
+                    syllable_vowels.push((i, bv));
+                }
+            }
+        }
+        if !syllable_vowels.is_empty() {
+            let vowels_only: Vec<BaseVowel> = syllable_vowels.iter().map(|&(_, b)| b).collect();
+            let has_trailing_coda = syllable_vowels
+                .last()
+                .map(|&(last_idx, _)| last_idx + 1 < cells.len())
+                .unwrap_or(false);
+            let rel_idx = choose_tone_index(&vowels_only, has_trailing_coda, modern_orthography);
+            tone_target_cell = Some(syllable_vowels[rel_idx].0);
+        }
+    }
+
+    let mut text = String::with_capacity(cells.len() * 3);
+    for (i, cell) in cells.iter().enumerate() {
+        if cell.stroke_d {
+            text.push(if cell.upper { 'Đ' } else { 'đ' });
+        } else if let Some(bv) = base_vowels[i] {
+            let t = if tone_target_cell == Some(i) {
+                active_tone
+            } else {
+                Tone::None
+            };
+            text.push(compose_vowel(bv, t, cell.upper));
+        } else {
+            text.push(if cell.upper {
+                cell.ch.to_ascii_uppercase()
+            } else {
+                cell.ch
+            });
+        }
+    }
+
+    let transformed = text != raw;
+    let escaped = d_escaped
+        || circ_escaped
+        || horn_escaped
+        || breve_escaped
+        || escaped_tone_key.is_some();
+    TelexOutput {
+        text,
+        tone: if tone_target_cell.is_some() {
+            active_tone
+        } else {
+            Tone::None
+        },
+        transformed,
+        escaped,
+    }
+}
+
 fn tone_to_telex_char(tone: Tone, all_upper: bool) -> Option<char> {
     let ch = match tone {
         Tone::None => return None,
@@ -516,12 +847,22 @@ pub fn reconstruct_telex_from_unicode(word: &str, opts: TelexOptions) -> Option<
     while idx < chars.len() {
         let ch = chars[idx];
         if ch == 'đ' {
-            raw.push_str("dd");
+            raw.push_str(if opts.input_method == InputMethod::Vni {
+                "d9"
+            } else {
+                "dd"
+            });
             idx += 1;
             continue;
         }
         if ch == 'Đ' {
-            raw.push_str(if all_upper { "DD" } else { "Dd" });
+            raw.push_str(if opts.input_method == InputMethod::Vni {
+                "D9"
+            } else if all_upper {
+                "DD"
+            } else {
+                "Dd"
+            });
             idx += 1;
             continue;
         }
@@ -539,7 +880,7 @@ pub fn reconstruct_telex_from_unicode(word: &str, opts: TelexOptions) -> Option<
             word_tone = t;
         }
 
-        // Handle `ươ` pair together: emit `u`, `o`, `w` (`trươ` / `hươu` / `được` / `người`).
+        // Handle `ươ` pair together: emit `u`, `o`, `w` (Telex) or `7` (VNI).
         if bv == BaseVowel::UHorn && idx + 1 < chars.len() {
             if let Some((next_bv, next_t, next_upper)) = decompose_vowel(chars[idx + 1]) {
                 if next_bv == BaseVowel::OHorn {
@@ -551,7 +892,13 @@ pub fn reconstruct_telex_from_unicode(word: &str, opts: TelexOptions) -> Option<
                     }
                     raw.push(if is_upper { 'U' } else { 'u' });
                     raw.push(if next_upper { 'O' } else { 'o' });
-                    raw.push(if all_upper { 'W' } else { 'w' });
+                    raw.push(if opts.input_method == InputMethod::Vni {
+                        '7'
+                    } else if all_upper {
+                        'W'
+                    } else {
+                        'w'
+                    });
                     idx += 2;
                     continue;
                 }
@@ -566,21 +913,33 @@ pub fn reconstruct_telex_from_unicode(word: &str, opts: TelexOptions) -> Option<
             VowelMod::None => raw.push(base_out),
             VowelMod::Circumflex => {
                 raw.push(base_out);
-                raw.push(if all_upper {
-                    base.to_ascii_uppercase()
+                if opts.input_method == InputMethod::Vni {
+                    raw.push('6');
                 } else {
-                    base
-                });
+                    raw.push(if all_upper {
+                        base.to_ascii_uppercase()
+                    } else {
+                        base
+                    });
+                }
             }
             VowelMod::HornBreve => {
                 raw.push(base_out);
-                raw.push(mod_upper);
+                if opts.input_method == InputMethod::Vni {
+                    raw.push(if base == 'a' { '8' } else { '7' });
+                } else {
+                    raw.push(mod_upper);
+                }
             }
         }
         idx += 1;
     }
 
-    if let Some(tone_ch) = tone_to_telex_char(word_tone, all_upper) {
+    if opts.input_method == InputMethod::Vni {
+        if let Some(tone_ch) = tone_to_vni_char(word_tone) {
+            raw.push(tone_ch);
+        }
+    } else if let Some(tone_ch) = tone_to_telex_char(word_tone, all_upper) {
         raw.push(tone_ch);
     }
 
@@ -590,6 +949,7 @@ pub fn reconstruct_telex_from_unicode(word: &str, opts: TelexOptions) -> Option<
     let flipped = TelexOptions {
         modern_orthography: !opts.modern_orthography,
         w_to_u_horn: opts.w_to_u_horn,
+        input_method: opts.input_method,
     };
     if apply_telex_with_options(&raw, flipped).text == word {
         return Some(raw);
@@ -702,5 +1062,35 @@ mod tests {
         assert_eq!(apply_telex("caua", false).text, "câu");
         assert_eq!(apply_telex("caya", false).text, "cây");
         assert_eq!(apply_telex("toio", false).text, "tôi");
+    }
+
+    #[test]
+    fn vni_typing_and_double_digit_undo_cases() {
+        let vni = |raw: &str| {
+            apply_telex_with_options(
+                raw,
+                TelexOptions {
+                    modern_orthography: false,
+                    w_to_u_horn: true,
+                    input_method: InputMethod::Vni,
+                },
+            )
+            .text
+        };
+
+        assert_eq!(vni("vie6t5"), "việt");
+        assert_eq!(vni("truong72"), "trường");
+        assert_eq!(vni("d9uoc75"), "được");
+        assert_eq!(vni("hoa8c5"), "hoặc");
+        assert_eq!(vni("tie6ng1"), "tiếng");
+        assert_eq!(vni("nguoi72"), "người");
+        assert_eq!(vni("sua73"), "sửa");
+        assert_eq!(vni("D9UOC75"), "ĐƯỢC");
+        assert_eq!(vni("a11"), "a1");
+        assert_eq!(vni("a66"), "a6");
+        assert_eq!(vni("u77"), "u7");
+        assert_eq!(vni("a88"), "a8");
+        assert_eq!(vni("d99"), "d9");
+        assert_eq!(vni("123456"), "123456");
     }
 }

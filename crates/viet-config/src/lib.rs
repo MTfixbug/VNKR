@@ -50,6 +50,29 @@ pub enum ToggleHotkey {
     AltGrave,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMethod {
+    Telex,
+    Vni,
+}
+
+impl InputMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputMethod::Telex => "Telex",
+            InputMethod::Vni => "Vni",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "telex" => Some(InputMethod::Telex),
+            "vni" => Some(InputMethod::Vni),
+            _ => None,
+        }
+    }
+}
+
 impl ToggleHotkey {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -72,6 +95,7 @@ impl ToggleHotkey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub enabled: bool,
+    pub input_method: InputMethod,
     pub auto_switch: bool,
     pub pause_auto_secs: u64,
     pub modern_orthography: bool,
@@ -96,6 +120,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            input_method: InputMethod::Telex,
             auto_switch: true,
             pause_auto_secs: 5,
             modern_orthography: false,
@@ -351,9 +376,21 @@ fn hotkey_from(value: Value) -> Option<ToggleHotkey> {
         _ => None,
     }
 }
+
+fn input_method_from(value: Value) -> Option<InputMethod> {
+    match value {
+        Value::Str(s) => InputMethod::parse(&s),
+        _ => None,
+    }
+}
 fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
     match key {
         "enabled" => set_bool(&mut cfg.enabled, value),
+        "input_method" => {
+            if let Some(method) = input_method_from(value) {
+                cfg.input_method = method;
+            }
+        }
         "auto_switch" => set_bool(&mut cfg.auto_switch, value),
         "modern_orthography" => set_bool(&mut cfg.modern_orthography, value),
         "spell_check" => set_bool(&mut cfg.spell_check, value),
@@ -409,6 +446,11 @@ impl AppConfig {
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "enabled = {}", self.enabled);
+        let _ = writeln!(
+            out,
+            "input_method = {}",
+            escape_toml_string(self.input_method.as_str())
+        );
         let _ = writeln!(out, "auto_switch = {}", self.auto_switch);
         let _ = writeln!(out, "pause_auto_secs = {}", self.pause_auto_secs);
         let _ = writeln!(out, "modern_orthography = {}", self.modern_orthography);
@@ -767,6 +809,17 @@ mod tests {
         assert!(toml.contains("smart_predict = true"));
         let parsed = AppConfig::from_toml(&toml);
         assert!(parsed.smart_predict);
+    }
+
+    #[test]
+    fn input_method_toml_round_trip() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.input_method, InputMethod::Telex);
+        cfg.input_method = InputMethod::Vni;
+        let toml = cfg.to_toml();
+        assert!(toml.contains("input_method = \"Vni\""));
+        let parsed = AppConfig::from_toml(&toml);
+        assert_eq!(parsed.input_method, InputMethod::Vni);
     }
 
     #[test]

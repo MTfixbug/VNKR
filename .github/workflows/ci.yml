@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+
+      - name: Prepend MinGW64 to PATH
+        shell: pwsh
+        run: echo "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Rust GNU toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Run workspace release tests
+        shell: pwsh
+        run: cargo test --workspace --release
+
+      - name: Run clippy with -D warnings
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build single-file installer and verify static CRT imports
+        shell: pwsh
+        run: |
+          cargo build --release -p viet-tsf -p viet-tray
+          cargo build --release -p viet-setup
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item -LiteralPath target\release\viet-setup.exe -Destination dist\VNKR-Setup.exe -Force
+
+          foreach ($bin in @('target\release\viet_tsf.dll', 'target\release\viet-tray.exe', 'dist\VNKR-Setup.exe')) {
+            $imports = objdump -p $bin | Select-String -Pattern 'DLL Name:' | ForEach-Object { $_.Line.Trim() }
+            $bad = $imports | Where-Object { $_ -match 'libgcc|libwinpthread|libstdc\+\+' }
+            if ($bad) {
+              throw "Forbidden MinGW runtime DLL import(s) in ${bin}: $($bad -join ', ')"
+            }
+          }
+
+          $hash = (Get-FileHash -LiteralPath dist\VNKR-Setup.exe -Algorithm SHA256).Hash
+          [System.IO.File]::WriteAllText(
+            (Join-Path $PWD 'dist\SHA256SUMS.txt'),
+            "$hash  VNKR-Setup.exe`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: Upload build artifacts (SignPath Foundation compatible)
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnkr-windows-x64
+          path: |
+            dist/VNKR-Setup.exe
+            dist/SHA256SUMS.txt
+
+      # SignPath Foundation template (uncomment once project/policy are registered at https://signpath.org):
+      # - name: Submit artifact signing request to SignPath
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: signpath/github-action-submit-signing-request@v2
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      #     project-slug: vnkr
+      #     signing-policy-slug: release-signing
+      #     artifact-configuration-slug: vnkr-setup-exe
+      #     github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      #     wait-for-completion: true

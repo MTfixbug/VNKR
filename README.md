@@ -4,10 +4,11 @@
 
 # VNKR
 
-**Bộ gõ tiếng Việt Telex cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
+**Bộ gõ tiếng Việt Telex & VNI cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
 
-[![Release](https://img.shields.io/badge/version-v1.7.1-C84B31)](https://github.com/MTfixbug/VNKR/releases)
+[![Release](https://img.shields.io/badge/version-v1.8.0-C84B31)](https://github.com/MTfixbug/VNKR/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](https://github.com/MTfixbug/VNKR)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](https://github.com/MTfixbug/VNKR)
 
 [Tải về](#tải-về) · [So sánh](#so-sánh-với-các-bộ-gõ-khác) · [Cài đặt](#cài-đặt-trong-1-phút) · [Xử lý sự cố](#xử-lý-sự-cố) · [Báo lỗi](https://github.com/MTfixbug/VNKR/issues)
@@ -36,13 +37,13 @@ Chỉ tải từ trang [Releases](https://github.com/MTfixbug/VNKR/releases) c�
 
 **Yêu cầu:** Windows 11 (64-bit). Cần quyền Administrator một lần để đăng ký bộ gõ vào hệ thống.
 
-**Kiểm tra file tải về (`v1.7.1`):**
+**Kiểm tra file tải về (`v1.8.0`):**
 
 ```powershell
 Get-FileHash .\VNKR-Setup.exe -Algorithm SHA256
 ```
 
-SHA256 chính thức của `VNKR-Setup.exe` (`v1.7.1`, `2,013,184 bytes`): `413E559E77C329EDB32A8660AE1747A26280364913923886036ED37605359A3F`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
+SHA256 chính thức của `VNKR-Setup.exe` (`v1.8.0`, `2,042,368 bytes`): `BB23E5187DF37EDBA1E98CCD7435C9FFB41DF6A05DB66C99CEAD95F8EC1F1D50`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
 
 > **Windows SmartScreen cảnh báo "unknown publisher"?** File phát hành hiện chưa gắn chữ ký số. Sau khi đối chiếu mã băm khớp, chọn *More info*, rồi *Run anyway*.
 
@@ -70,8 +71,8 @@ Bảng dưới đối chiếu theo thông tin kiến trúc và tài liệu công
 
 | Tiêu chí | **VNKR** | Bộ gõ mặc định Windows 11 | UniKey | EVKey |
 |---|---|---|---|---|
-| Hệ điều hành | Windows 11 (64-bit) | Có sẵn trong Windows | Windows, có bản Linux | Windows, macOS |
-| Kiểu gõ | Telex | Telex, VNI | Telex, VNI, VIQR, Microsoft, tự định nghĩa | Telex, VNI, VIQR |
+| Hệ điều hành | Windows 11 (64-bit, API tương thích Windows 10 1809+) | Có sẵn trong Windows | Windows, có bản Linux | Windows, macOS |
+| Kiểu gõ | Telex, VNI | Telex, VNI | Telex, VNI, VIQR, Microsoft, tự định nghĩa | Telex, VNI, VIQR |
 | Bảng mã | Unicode | Unicode | Unicode, TCVN3, VNI Windows, VIQR và nhiều bảng mã khác | Nhiều bảng mã |
 | Cách hoạt động | IME hệ thống (TSF) | IME hệ thống | Ứng dụng chạy nền | Keyboard hook kết hợp IME |
 | Ứng dụng chạy quyền Administrator | Gõ được, không cần chạy bộ gõ bằng quyền cao | Gõ được | Khi không gõ được, hướng dẫn phổ biến là chạy UniKey bằng quyền Administrator | Có tùy chọn chạy quyền Admin |
@@ -99,14 +100,14 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 
 ### Chọn VNKR khi
 
-- Bạn dùng Windows 11 (64-bit), gõ Telex và bảng mã Unicode.
+- Bạn dùng Windows 11 (64-bit), gõ Telex hoặc VNI và bảng mã Unicode.
 - Bạn gõ nhiều trong terminal, VS Code, trình duyệt, ứng dụng chat Electron hoặc phần mềm chạy quyền Administrator.
 - Bạn trộn tiếng Anh và tiếng Việt liên tục (code, tài liệu kỹ thuật, email công việc).
 - Bạn muốn bộ gõ nhỏ, mã nguồn công khai để tự kiểm tra và tự build.
 
 ### Chọn công cụ khác khi
 
-- Bạn cần kiểu gõ VNI hoặc VIQR, hoặc cần bảng mã TCVN3, VNI Windows: dùng **UniKey** hoặc **EVKey**.
+- Bạn cần kiểu gõ VIQR hoặc cần bảng mã TCVN3, VNI Windows: dùng **UniKey** hoặc **EVKey**.
 - Bạn dùng macOS: dùng **EVKey**. Bạn dùng Linux: dùng **UniKey**.
 - Bạn chỉ cần Telex hoặc VNI cơ bản và không muốn cài thêm gì: dùng **bộ gõ mặc định của Windows 11** (Settings, Time & language, Language & region).
 - Tổ chức của bạn bắt buộc phần mềm có chữ ký số: VNKR hiện chưa có.
@@ -115,9 +116,10 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 
 ## Tính năng
 
-### Lõi gõ Telex
+### Lõi gõ Telex & VNI
 
 - **Telex chuẩn và gõ tự do:** bỏ dấu ở vị trí bất kỳ trong từ. `aa` ra `â`, `aw` ra `ă`, `ee` ra `ê`, `oo` ra `ô`, `ow` ra `ơ`, `uw` ra `ư`, `dd` ra `đ`.
+- **Kiểu gõ VNI (mới từ `1.8.0`):** chọn **VNI** trong Cài đặt (`1`–`5` cho dấu thanh sắc/huyền/hỏi/ngã/nặng, `0` xóa dấu, `6` mũ `â/ê/ô`, `7` móc `ơ/ư`, `8` trăng `ă`, `9` nét `đ`); gõ lặp hai phím số (`a11` → `a1`) để hoàn nguyên ký tự số và tự bảo vệ chuỗi số/IT (`123456`, `v1.0.31`, URL).
 - **Dấu thanh:** `s` sắc, `f` huyền, `r` hỏi, `x` ngã, `j` nặng, `z` xóa dấu.
 - **Hai kiểu đặt dấu:** truyền thống (`hòa`, `thúy`) hoặc mới (`hoà`, `thuý`), đổi trong Cài đặt.
 - **Hoàn nguyên bằng cách gõ lặp:** `aaa` ra `aa`, `ddd` ra `dd`.
@@ -127,9 +129,9 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 
 ### Sửa lỗi gõ nhanh
 
-- Đảo phụ âm cuối (`trườgn` → `trường`, `miếgn` → `miếng`), thiếu mũ `ê` (`viecj` → `việc`), gõ nhầm lặp 3 nguyên âm (`raaast` → `rất`, `khooong` → `không`), đảo cặp nguyên âm (`haocwj` → `hoặc`).
-- Sửa dấu từ đã chốt: `sữa`, Space, Backspace, `r` ra `sửa`.
-- **Đoán từ và sửa lỗi theo ngữ cảnh (tùy chọn tắt mặc định):** Khi bật **Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)** trong Cài đặt → Nâng cao, VNKR phân tích cụm 2 từ tiếng Việt, sửa lỗi gần âm/nhầm phím cuối (`viếc` → `viết`, `chìa hóa` → `chìa khóa`, `điện thọi` → `điện thoại`, `khôg` → `không`, `unikley` → `unikey`, `evryone` → `everyone`) mà vẫn giữ nguyên các cụm hợp lệ (`văn hóa`, `hóa học`).
+- Đảo phụ âm cuối (`trườgn` → `trường`, `miếgn` → `miếng`), thiếu mũ `ê` (`viecj` → `việc`), gõ nhầm lặp 3 nguyên âm (`raaast` → `rất`, `khooong` → `không`), đảo cặp nguyên âm (`haocwj` → `hoặc`, `cias` → `cái`), quên dấu thanh ở vần khép (`khawc` → `khắc`, `dduowc` → `được`).
+- Sửa dấu từ đã chốt: `sữa`, Space, Backspace, `r` ra `sửa` (hoặc `3` trong chế độ VNI).
+- **Đoán từ và sửa lỗi theo ngữ cảnh (tùy chọn tắt mặc định):** Khi bật **Đoán từ và sửa lỗi theo ngữ cảnh (Việt / Anh)** trong Cài đặt → Nâng cao, VNKR ưu tiên khoảng cách phím QWERTY, phân tích cụm 2 từ tiếng Việt và từ điển tiếng Anh để sửa chữ thiếu/lệch ký tự (`điểm yêu` → `điểm yếu`, `gõi` → `gõ`, `viếc` → `viết`, `phỉa` → `phải`, `chìa hóa` → `chìa khóa`, `unikley` → `unikey`, `evryone` → `everyone`) mà vẫn giữ nguyên các cụm hợp lệ (`văn hóa`, `hóa học`).
 - Chỉ áp dụng khi kết quả sau sửa là âm tiết hoặc từ hợp lệ, không động vào từ đúng.
 
 ### Tiếng Anh và code
@@ -202,7 +204,7 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 | Chữ nhảy loạn, mất ký tự | Hai bộ gõ chạy cùng lúc | Thoát UniKey, EVKey và tắt khởi động cùng Windows của chúng |
 | Từ tiếng Anh bị thêm dấu | Từ không nằm trong danh sách bảo vệ | Bấm `Esc` trước khi gõ Space để lấy lại phím gốc. Với ứng dụng hoặc website gõ nhiều tiếng Anh, đặt `En` trong `[per_app]` hoặc `[per_site]` |
 | `w` đầu từ ra `ư` | Tùy chọn `w_to_u_horn` bật mặc định | Tắt trong Cài đặt, Nâng cao, **Gõ w đứng đầu ra ư** |
-| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_7_1.dll` |
+| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_8_0.dll` |
 | `Alt + Z` không đổi sang English | `NVIDIA App` hoặc phần mềm overlay khác đang chiếm tổ hợp `Alt + Z` toàn hệ thống | Đổi phím tắt overlay trong NVIDIA App, hoặc chọn `Ctrl + Shift` / ``Alt + ` `` trong Cài đặt |
 | Cần gửi log khi báo lỗi | | Bật Nâng cao, **Ghi log chẩn đoán**, tái hiện lỗi, rồi đính kèm `diagnostic.log` vào issue |
 
@@ -224,10 +226,10 @@ Bộ cài tự dọn bản `VietRustIME` cũ (tên trước đây của dự án
 
 ## Giới hạn hiện tại
 
-- Chỉ có kiểu gõ **Telex** và bảng mã **Unicode**. VNI, VIQR, TCVN3, VNI Windows chưa được hỗ trợ.
-- Chỉ nhắm Windows 11 (64-bit).
-- Cần quyền Administrator một lần để cài đặt.
-- File phát hành chưa gắn chữ ký số (Code Signing). Hãy đối chiếu mã băm SHA-256 trước khi chạy.
+- Bảng mã chỉ hỗ trợ **Unicode** (kiểu gõ đã hỗ trợ **Telex** và **VNI**; VIQR, TCVN3, VNI Windows chưa hỗ trợ).
+- Được QA chính thức trên Windows 11 (64-bit); Win32/TSF API tương thích Windows 10 1809+ (64-bit) nhưng chưa QA đầy đủ trên Windows 10.
+- Cần quyền Administrator một lần để đăng ký COM/TSF hệ thống.
+- File phát hành chưa gắn chữ ký số (Code Signing); dự án đã có giấy phép [MIT](LICENSE) và workflow CI sẵn sàng cho SignPath Foundation. Hãy đối chiếu mã băm SHA-256 trước khi chạy.
 
 ---
 
@@ -237,7 +239,7 @@ Yêu cầu Rust (`x86_64-pc-windows-gnu`) và w64devkit.
 
 ```powershell
 . .\scripts\env.ps1                          # nạp Rust và MinGW
-cargo test --workspace --release             # chạy toàn bộ test (96/96)
+cargo test --workspace --release             # chạy toàn bộ test (105/105)
 cargo clippy --workspace --all-targets -- -D warnings
 .\scripts\build-installer.ps1                # tạo dist\VNKR-Setup.exe
 ```

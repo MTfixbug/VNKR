@@ -244,17 +244,158 @@ const VI_BIGRAMS: &[(&str, &str)] = &[
     ("biên", "dịch"),
     ("đóng", "gói"),
     ("phát", "hành"),
+    // Cụm sửa lỗi nhanh & hội thoại phổ biến
+    ("điểm", "yếu"),
+    ("điểm", "mạnh"),
+    ("điểm", "cộng"),
+    ("điểm", "trừ"),
+    ("thói", "quen"),
+    ("chữ", "ký"),
+    ("ký", "số"),
+    ("kiểu", "gõ"),
+    ("từ", "điển"),
+    ("xử", "lý"),
+    ("tối", "ưu"),
+    ("chắc", "chắn"),
+    ("hoàn", "thành"),
+    ("nhắc", "lại"),
+    ("kiểm", "chứng"),
+    ("tự", "sửa"),
+    ("sửa", "lại"),
+    ("lỗi", "chính"),
+    ("chưa", "được"),
+    ("không", "được"),
+    ("có", "thể"),
+    ("như", "thế"),
+    ("như", "vậy"),
+    ("như", "nào"),
+    ("tại", "sao"),
+    ("vì", "sao"),
+    ("bao", "nhiêu"),
+    ("bao", "giờ"),
+    ("khi", "nào"),
+    ("bây", "giờ"),
+    ("lúc", "nào"),
+    ("một", "số"),
+    ("một", "chút"),
+    ("một", "ít"),
+    ("tất", "nhiên"),
+    ("đương", "nhiên"),
+    ("hiển", "nhiên"),
+    ("dĩ", "nhiên"),
+    ("tuy", "nhiên"),
+    ("thực", "tế"),
+    ("thực", "sự"),
+    ("thực", "hiện"),
+    ("thực", "thi"),
+    ("áp", "dụng"),
+    ("phân", "tích"),
+    ("đánh", "giá"),
+    ("so", "sánh"),
+    ("thống", "kê"),
+    ("khảo", "sát"),
+    ("nghiên", "cứu"),
+    ("thử", "nghiệm"),
+    ("trải", "nghiệm"),
+    ("cải", "thiện"),
+    ("cải", "tiến"),
+    ("điều", "chỉnh"),
+    ("điều", "kiện"),
+    ("điều", "khiển"),
+    ("phản", "ánh"),
+    ("trao", "đổi"),
+    ("thảo", "luận"),
+    ("thống", "nhất"),
+    ("quyết", "định"),
+    ("hướng", "tới"),
+    ("liên", "quan"),
+    ("liên", "hệ"),
+    ("tham", "khảo"),
+    ("tham", "gia"),
+    ("phụ", "thuộc"),
+    ("tương", "ứng"),
+    ("độc", "lập"),
+    ("trực", "quan"),
+    ("linh", "hoạt"),
+    ("chuyên", "nghiệp"),
+    ("hiệu", "suất"),
+    ("tài", "nguyên"),
+    ("băng", "thông"),
+    ("độ", "trễ"),
+    ("lưu", "lượng"),
+    ("máy", "trạm"),
+    ("hệ", "điều"),
+    ("điều", "hành"),
+    ("bộ", "cài"),
+    ("gỡ", "cài"),
+    ("bản", "cập"),
+    ("dòng", "lệnh"),
+    ("quản", "trị"),
+    ("quản", "lý"),
+    ("bảo", "vệ"),
+    ("mã", "hóa"),
+    ("giải", "mã"),
+    ("chứng", "chỉ"),
+    ("chữ", "viết"),
+    ("gõ", "chữ"),
+    ("sai", "chính"),
+    ("rất", "thiếu"),
+    ("rất", "tốt"),
+    ("rất", "hay"),
+    ("rất", "tệ"),
+    ("rất", "kỹ"),
+    ("rất", "nhanh"),
+    ("rất", "chậm"),
+    ("rất", "khó"),
+    ("rất", "dễ"),
 ];
 
 /// High-confidence Vietnamese fast-typing non-words (including structurally valid phonology non-words
-/// like `viếc` -> `viết` or missing-coda slips) repaired when opt-in `smart_predict` is enabled.
+/// like `viếc` -> `viết`, `gõi` -> `gõ`, or missing-coda slips) repaired when opt-in `smart_predict` is enabled.
 const VI_NONWORD_TYPOS: &[(&str, &str)] = &[
     ("viếc", "viết"),
+    ("viêt", "viết"),
+    ("gõi", "gõ"),
+    ("phỉa", "phải"),
     ("raát", "rất"),
     ("hoạc", "hoặc"),
     ("đươc", "được"),
     ("khôg", "không"),
+    ("nhưg", "nhưng"),
+    ("cũg", "cũng"),
+    ("đag", "đang"),
+    ("trôg", "trông"),
+    ("dùg", "dùng"),
+    ("cùg", "cùng"),
+    ("đúg", "đúng"),
+    ("xog", "xong"),
+    ("bằg", "bằng"),
+    ("rằg", "rằng"),
+    ("tìh", "tình"),
+    ("mìh", "mình"),
+    ("bìh", "bình"),
+    ("hìh", "hình"),
+    ("bảg", "bảng"),
     ("ngườ", "người"),
+    ("phả", "phải"),
+    ("khoả", "khoảng"),
+    ("chuẩ", "chuẩn"),
+    ("chuyể", "chuyển"),
+    ("quyề", "quyền"),
+    ("nguyễ", "nguyễn"),
+    ("nghiệ", "nghiệp"),
+    ("triệ", "triệu"),
+    ("nhiề", "nhiều"),
+    ("chiề", "chiều"),
+    ("riê", "riêng"),
+    ("phiê", "phiên"),
+    ("khiế", "khiến"),
+    ("tưởn", "tưởng"),
+    ("trườn", "trường"),
+    ("chươn", "chương"),
+    ("phươn", "phương"),
+    ("thườn", "thường"),
+    ("hướn", "hướng"),
     ("trườg", "trường"),
     ("tiếg", "tiếng"),
     ("nhữg", "những"),
@@ -274,6 +415,10 @@ const VI_NONWORD_TYPOS: &[(&str, &str)] = &[
     ("tiệ", "tiện"),
     ("chuyệ", "chuyện"),
     ("rấ", "rất"),
+    ("rồy", "rồi"),
+    ("tôy", "tôi"),
+    ("ngườy", "người"),
+    ("mườy", "mười"),
 ];
 
 const VI_FREQ_SYLLABLES: &[&str] = &[
@@ -290,16 +435,22 @@ const VI_FREQ_SYLLABLES: &[&str] = &[
     "tưởng",
     "nghiệp",
     "nghiêm",
+    "nghiên",
+    "nghiệm",
     "chuyên",
     "chuyển",
+    "chuyện",
     "nguyễn",
+    "nguyên",
     "khuyến",
     "khiến",
     "thuận",
     "quyền",
     "nguyện",
+    "quyết",
     "thuyết",
     "tuyệt",
+    "duyệt",
     "chuẩn",
     "khẳng",
     "khoảnh",
@@ -319,8 +470,9 @@ const VI_FREQ_SYLLABLES: &[&str] = &[
     "biếng",
     "riêng",
     "phiên",
-    "khiến",
+    "khiển",
     "chiến",
+    "chiếc",
     "thành",
     "chính",
     "những",
@@ -334,6 +486,132 @@ const VI_FREQ_SYLLABLES: &[&str] = &[
     "thoải",
     "chỉa",
     "khóa",
+    "viết",
+    "việc",
+    "tiếng",
+    "kiểm",
+    "điểm",
+    "nhanh",
+    "chậm",
+    "đúng",
+    "sai",
+    "thêm",
+    "nhưng",
+    "nhiều",
+    "cũng",
+    "đang",
+    "được",
+    "phải",
+    "giúp",
+    "nhắn",
+    "trình",
+    "dùng",
+    "cùng",
+    "bằng",
+    "rằng",
+    "tình",
+    "mình",
+    "bình",
+    "hình",
+    "bảng",
+    "phòng",
+    "chống",
+    "trống",
+    "giống",
+    "công",
+    "hồng",
+    "đồng",
+    "tổng",
+    "cổng",
+    "thông",
+    "khổng",
+    "phần",
+    "phận",
+    "nhận",
+    "cần",
+    "gần",
+    "lần",
+    "tần",
+    "tuần",
+    "xuất",
+    "luật",
+    "thuật",
+    "chất",
+    "nhất",
+    "thật",
+    "mật",
+    "bật",
+    "cập",
+    "nhập",
+    "lập",
+    "tập",
+    "hợp",
+    "tiếp",
+    "trực",
+    "thực",
+    "mức",
+    "chức",
+    "sức",
+    "thức",
+    "lược",
+    "nước",
+    "bước",
+    "ngược",
+    "phước",
+    "khắc",
+    "chắc",
+    "đặc",
+    "hoặc",
+    "bắt",
+    "tắt",
+    "mắt",
+    "cắt",
+    "sắp",
+    "gặp",
+    "khắp",
+    "lặp",
+    "điện",
+    "hiện",
+    "tiện",
+    "diện",
+    "biến",
+    "tiến",
+    "kiến",
+    "miễn",
+    "nhiên",
+    "liên",
+    "đầu",
+    "cuối",
+    "giữa",
+    "trên",
+    "dưới",
+    "cạnh",
+    "quanh",
+    "sáng",
+    "chiều",
+    "tối",
+    "ngày",
+    "tháng",
+    "hôm",
+    "nay",
+    "mai",
+    "xong",
+    "thôi",
+    "rồi",
+    "luôn",
+    "ngay",
+    "vậy",
+    "thế",
+    "nào",
+    "nếu",
+    "như",
+    "theo",
+    "từ",
+    "câu",
+    "chữ",
+    "lỗi",
+    "sửa",
+    "gõ",
 ];
 
 const EN_TECH_DICT: &[&str] = &[
@@ -731,6 +1009,84 @@ fn is_vi_edit_distance_1(cur_norm: &str, target_norm: &str) -> bool {
     t1 == t2 && damerau_levenshtein_is_1(&b1, &b2)
 }
 
+fn qwerty_neighbors(ch: char) -> &'static str {
+    match ch.to_ascii_lowercase() {
+        'q' => "wa",
+        'w' => "qeasd",
+        'e' => "wrsdf",
+        'r' => "etdfg",
+        't' => "ryfgh",
+        'y' => "tughj",
+        'u' => "yihjk",
+        'i' => "uojkl",
+        'o' => "ipkl",
+        'p' => "ol",
+        'a' => "qwsxz",
+        's' => "wedxzac",
+        'd' => "erfcxs",
+        'f' => "rtgvcd",
+        'g' => "tyhbvf",
+        'h' => "yujnbg",
+        'j' => "uikmnh",
+        'k' => "iolmj",
+        'l' => "opk",
+        'z' => "asx",
+        'x' => "zsdc",
+        'c' => "xdfv",
+        'v' => "cfgb",
+        'b' => "vghn",
+        'n' => "bhjm",
+        'm' => "njk",
+        _ => "",
+    }
+}
+
+fn strip_to_ascii_base(ch: char) -> char {
+    if let Some((base, _, _)) = decompose_vowel(ch) {
+        return base.to_ascii_base();
+    }
+    match ch.to_ascii_lowercase() {
+        'đ' => 'd',
+        c => c,
+    }
+}
+
+fn single_sub_is_qwerty_adjacent(a: &str, b: &str) -> bool {
+    let va: Vec<char> = a.chars().collect();
+    let vb: Vec<char> = b.chars().collect();
+    if va.len() != vb.len() {
+        return false;
+    }
+    let Some(pos) = va.iter().zip(vb.iter()).position(|(x, y)| x != y) else {
+        return false;
+    };
+    if va[pos + 1..] != vb[pos + 1..] {
+        return false;
+    }
+    let ca = strip_to_ascii_base(va[pos]);
+    let cb = strip_to_ascii_base(vb[pos]);
+    ca == cb || qwerty_neighbors(ca).contains(cb)
+}
+
+fn pick_best_candidate<'a>(source_norm: &str, matches: &[&'a str]) -> Option<&'a str> {
+    if matches.is_empty() {
+        return None;
+    }
+    if matches.len() == 1 {
+        return Some(matches[0]);
+    }
+    let adj: Vec<&str> = matches
+        .iter()
+        .copied()
+        .filter(|target| single_sub_is_qwerty_adjacent(source_norm, target))
+        .collect();
+    if adj.len() == 1 {
+        Some(adj[0])
+    } else {
+        None
+    }
+}
+
 pub fn predict_vi_context_word(
     prev_word: Option<&str>,
     word: &str,
@@ -752,17 +1108,15 @@ pub fn predict_vi_context_word(
         return None;
     }
 
-    let mut candidate: Option<&str> = None;
+    let mut matches: Vec<&str> = Vec::new();
     for &(p, target) in VI_BIGRAMS {
-        if p == prev_norm && is_vi_edit_distance_1(&cur_norm, target) {
-            if candidate.is_some_and(|c| c != target) {
-                return None;
-            }
-            candidate = Some(target);
+        if p == prev_norm && is_vi_edit_distance_1(&cur_norm, target) && !matches.contains(&target)
+        {
+            matches.push(target);
         }
     }
 
-    let target = candidate?;
+    let target = pick_best_candidate(&cur_norm, &matches)?;
     let aligned = adjust_orthography(target, modern_orthography);
     Some(apply_case_pattern(word, &aligned))
 }
@@ -776,17 +1130,14 @@ pub fn predict_vi_missing_letter(word: &str, modern_orthography: bool) -> Option
         return None;
     }
 
-    let mut candidate: Option<&str> = None;
+    let mut matches: Vec<&str> = Vec::new();
     for &target in VI_FREQ_SYLLABLES {
-        if is_vi_edit_distance_1(&cur_norm, target) {
-            if candidate.is_some_and(|c| c != target) {
-                return None;
-            }
-            candidate = Some(target);
+        if is_vi_edit_distance_1(&cur_norm, target) && !matches.contains(&target) {
+            matches.push(target);
         }
     }
 
-    let target = candidate?;
+    let target = pick_best_candidate(&cur_norm, &matches)?;
     let aligned = adjust_orthography(target, modern_orthography);
     Some(apply_case_pattern(word, &aligned))
 }
@@ -816,17 +1167,14 @@ pub fn predict_en_typo(raw: &str) -> Option<String> {
         return None;
     }
 
-    let mut candidate: Option<&str> = None;
+    let mut matches: Vec<&str> = Vec::new();
     for &target in EN_TECH_DICT {
-        if damerau_levenshtein_is_1(&lower, target) {
-            if candidate.is_some_and(|c| c != target) {
-                return None;
-            }
-            candidate = Some(target);
+        if damerau_levenshtein_is_1(&lower, target) && !matches.contains(&target) {
+            matches.push(target);
         }
     }
 
-    let target = candidate?;
+    let target = pick_best_candidate(&lower, &matches)?;
     Some(apply_case_pattern(raw, target))
 }
 

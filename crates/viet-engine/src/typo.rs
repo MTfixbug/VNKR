@@ -5,8 +5,9 @@
 //! after transposition, without touching English words (`sign`, `align`, `design`, `john`, `tech`).
 
 use crate::phonology::{has_vietnamese_diacritic, is_valid_vietnamese};
+use crate::predict::apply_case_pattern;
 use crate::shield::{has_english_cluster, is_en_mode_protected_word, is_known_english_word};
-use crate::telex::{apply_telex_with_options, TelexOptions};
+use crate::telex::{apply_telex_with_options, InputMethod, TelexOptions};
 
 /// Attempt to repair final consonant digraph transpositions on a raw Telex token.
 /// Returns `Some(repaired_vietnamese)` when a repair is unambiguous and phonologically valid.
@@ -15,6 +16,22 @@ pub fn repair_fast_typo(
     composed: &str,
     modern_orthography: bool,
     allow_teencode: bool,
+) -> Option<String> {
+    repair_fast_typo_with_method(
+        raw,
+        composed,
+        modern_orthography,
+        allow_teencode,
+        InputMethod::Telex,
+    )
+}
+
+pub fn repair_fast_typo_with_method(
+    raw: &str,
+    composed: &str,
+    modern_orthography: bool,
+    allow_teencode: bool,
+    input_method: InputMethod,
 ) -> Option<String> {
     if raw.len() < 3 || is_valid_vietnamese(composed, allow_teencode) {
         return None;
@@ -25,109 +42,106 @@ pub fn repair_fast_typo(
         return None;
     }
 
-    // Strategy 1: Swap transposed final digraphs inside the raw Telex sequence or right before trailing tone/w keys.
-    // Examples:
-    // - `mieesgn` -> `mieesng` -> `miếng`
-    // - `truowfgn` -> `truowfng` -> `trường`
-    // - `truognwf` -> `truongwf` -> `trường`
-    // - `sahcj` -> `sachj` -> `sạch`
-    // - `thaafhn` / `thafhn` -> `thafnh` -> `thành`
     let bytes = raw.as_bytes();
     let len = bytes.len();
+    let has_diacritic = has_vietnamese_diacritic(composed);
 
-    // Also try directly repairing `composed` Unicode tail (`miếgn` -> `miếng`, `thàhn` -> `thành`, `sạhc` -> `sạch`)
-    // if the user somehow pasted/composed a tone-marked syllable with transposed coda.
-    if has_vietnamese_diacritic(composed) {
+    // Works for both Telex and VNI: repair composed Unicode tail (`miếgn` -> `miếng`, `thàhn` -> `thành`).
+    if has_diacritic {
         if let Some(repaired) = repair_composed_tail(composed, allow_teencode) {
             return Some(repaired);
         }
     }
 
-    // Only repair raw ASCII transpositions when the composed form ALREADY gained a Vietnamese diacritic/tone,
-    // OR when swapping produces a syllable WITH a Vietnamese diacritic/tone (never turn plain ASCII English like
-    // `sign` or `john` into Vietnamese!).
-    let has_diacritic = has_vietnamese_diacritic(composed);
-
-    // Also check directly on un-transposed `raw` for early `uwo` (`truwongf` -> `trường`, `dduwocj` -> `được`)
-    if let Some(upgraded) = try_upgrade_uo_horn(raw, modern_orthography, allow_teencode) {
-        return Some(upgraded);
-    }
-
-    // Safe missing-circumflex `ie` -> `iê` repair when syllable ALREADY has Vietnamese diacritic/tone
-    // (`ddiemr` -> `điểm`, `tiengs` -> `tiếng`, `vietj` -> `việt`, `nhieuf` -> `nhiều`), without touching English.
-    if has_diacritic && !has_english_cluster(&raw_lower) {
-        if let Some(repaired) = try_upgrade_ie_circumflex(raw, modern_orthography, allow_teencode) {
-            return Some(repaired);
+    if input_method == InputMethod::Telex {
+        // Also check directly on un-transposed `raw` for early `uwo` (`truwongf` -> `trường`, `dduwocj` -> `được`)
+        if let Some(upgraded) = try_upgrade_uo_horn(raw, modern_orthography, allow_teencode) {
+            return Some(upgraded);
         }
-    }
 
-    // Accidental triple-vowel tap (`raaast` -> `rất`, `khooong` -> `không`, `tieeesng` -> `tiếng`,
-    // `moootj` -> `một`, `caaanf` -> `cần`) that triggered Telex undo + tone/coda.
-    if let Some(repaired) =
-        try_collapse_triple_vowel(raw, has_diacritic, modern_orthography, allow_teencode)
-    {
-        return Some(repaired);
-    }
-
-    // Vowel-pair transposition when syllable already carries a Vietnamese diacritic/tone
-    // (`haocwj` -> `hoặc`, `ngouif` -> `người`, `veicj` -> `việc`, `veitj` -> `việt`).
-    if has_diacritic && !has_english_cluster(&raw_lower) {
-        if let Some(repaired) = try_swap_vowel_pair(raw, modern_orthography, allow_teencode) {
-            return Some(repaired);
-        }
-    }
-
-    // Search suffix window (last 5 bytes, covering `gn`, `gnwf`, `gfn`, `hcj`, `hnf`, etc.)
-    let start_scan = len.saturating_sub(5);
-    for i in start_scan..len.saturating_sub(1) {
-        let a = bytes[i].to_ascii_lowercase();
-        for j in (i + 1)..len {
-            // Allow adjacent pair (j == i + 1) or separated by 1 Telex tone/modifier key
-            if j > i + 1
-                && !matches!(
-                    bytes[i + 1].to_ascii_lowercase(),
-                    b'w' | b's' | b'f' | b'r' | b'x' | b'j'
-                )
+        // Safe missing-circumflex `ie` -> `iê` repair when syllable ALREADY has Vietnamese diacritic/tone
+        // (`ddiemr` -> `điểm`, `tiengs` -> `tiếng`, `vietj` -> `việt`, `nhieuf` -> `nhiều`), without touching English.
+        if has_diacritic && !has_english_cluster(&raw_lower) {
+            if let Some(repaired) = try_upgrade_ie_circumflex(raw, modern_orthography, allow_teencode)
             {
-                break;
+                return Some(repaired);
             }
-            if j > i + 2 {
-                break;
-            }
-            let b = bytes[j].to_ascii_lowercase();
-            let is_transposed_pair = matches!((a, b), (b'g', b'n') | (b'h', b'n') | (b'h', b'c'));
-            if !is_transposed_pair {
-                continue;
-            }
-            // Only swap if after `j` there are ONLY optional Telex modifier/tone keys (`w, s, f, r, x, j`)
-            let tail_ok = bytes[j + 1..]
-                .iter()
-                .all(|&c| matches!(c.to_ascii_lowercase(), b'w' | b's' | b'f' | b'r' | b'x' | b'j'));
-            if !tail_ok {
-                continue;
-            }
+        }
 
-            let mut candidate_raw = bytes.to_vec();
-            candidate_raw.swap(i, j);
-            if let Ok(cand_str) = std::str::from_utf8(&candidate_raw) {
-                let opts = TelexOptions {
-                    modern_orthography,
-                    w_to_u_horn: true,
-                };
-                let out = apply_telex_with_options(cand_str, opts);
-                if (has_diacritic || has_vietnamese_diacritic(&out.text))
-                    && is_valid_vietnamese(&out.text, allow_teencode)
+        // Accidental triple-vowel tap (`raaast` -> `rất`, `khooong` -> `không`, `tieeesng` -> `tiếng`,
+        // `moootj` -> `một`, `caaanf` -> `cần`) that triggered Telex undo + tone/coda.
+        if let Some(repaired) =
+            try_collapse_triple_vowel(raw, has_diacritic, modern_orthography, allow_teencode)
+        {
+            return Some(repaired);
+        }
+
+        // Vowel-pair transposition when syllable already carries a Vietnamese diacritic/tone
+        // (`haocwj` -> `hoặc`, `ngouiwf` -> `người`, `veicj` -> `việc`, `cias` -> `cái`, `phiar` -> `phải`).
+        if has_diacritic && !has_english_cluster(&raw_lower) {
+            if let Some(repaired) = try_swap_vowel_pair(raw, modern_orthography, allow_teencode) {
+                return Some(repaired);
+            }
+        }
+
+        // Search suffix window (last 5 bytes, covering `gn`, `gnwf`, `gfn`, `hcj`, `hnf`, etc.)
+        let start_scan = len.saturating_sub(5);
+        for i in start_scan..len.saturating_sub(1) {
+            let a = bytes[i].to_ascii_lowercase();
+            for j in (i + 1)..len {
+                if j > i + 1
+                    && !matches!(
+                        bytes[i + 1].to_ascii_lowercase(),
+                        b'w' | b's' | b'f' | b'r' | b'x' | b'j'
+                    )
                 {
-                    return Some(out.text);
+                    break;
                 }
-                // Handle early-`w` before `o` in `ưo` + coda (e.g., `truwogn` -> `truwong` -> `trương`,
-                // `truwogfn` -> `trường`): insert `w` after `o` when `ưo` is followed by a coda.
-                if let Some(upgraded) =
-                    try_upgrade_uo_horn(cand_str, modern_orthography, allow_teencode)
-                {
-                    return Some(upgraded);
+                if j > i + 2 {
+                    break;
+                }
+                let b = bytes[j].to_ascii_lowercase();
+                let is_transposed_pair =
+                    matches!((a, b), (b'g', b'n') | (b'h', b'n') | (b'h', b'c'));
+                if !is_transposed_pair {
+                    continue;
+                }
+                let tail_ok = bytes[j + 1..].iter().all(|&c| {
+                    matches!(c.to_ascii_lowercase(), b'w' | b's' | b'f' | b'r' | b'x' | b'j')
+                });
+                if !tail_ok {
+                    continue;
+                }
+
+                let mut candidate_raw = bytes.to_vec();
+                candidate_raw.swap(i, j);
+                if let Ok(cand_str) = std::str::from_utf8(&candidate_raw) {
+                    let opts = TelexOptions {
+                        modern_orthography,
+                        w_to_u_horn: true,
+                        input_method: InputMethod::Telex,
+                    };
+                    let out = apply_telex_with_options(cand_str, opts);
+                    if (has_diacritic || has_vietnamese_diacritic(&out.text))
+                        && is_valid_vietnamese(&out.text, allow_teencode)
+                    {
+                        return Some(out.text);
+                    }
+                    if let Some(upgraded) =
+                        try_upgrade_uo_horn(cand_str, modern_orthography, allow_teencode)
+                    {
+                        return Some(upgraded);
+                    }
                 }
             }
+        }
+    }
+
+    // Checked-coda syllables (-c/-p/-t) with vowel modifier/stroke missing mandatory tone mark
+    // (`khăc` -> `khắc`, `đươc` -> `được`, `trươc` -> `trước`, `nươc` -> `nước`, `môt` -> `một`, `rât` -> `rất`).
+    if has_diacritic && !has_english_cluster(&raw_lower) {
+        if let Some(repaired) = try_checked_coda_missing_tone(composed, allow_teencode) {
+            return Some(repaired);
         }
     }
 
@@ -150,6 +164,7 @@ fn try_upgrade_uo_horn(
         TelexOptions {
             modern_orthography,
             w_to_u_horn: true,
+            input_method: InputMethod::Telex,
         },
     );
     if has_vietnamese_diacritic(&out.text) && is_valid_vietnamese(&out.text, allow_teencode) {
@@ -183,6 +198,7 @@ fn try_upgrade_ie_circumflex(
         TelexOptions {
             modern_orthography,
             w_to_u_horn: true,
+            input_method: InputMethod::Telex,
         },
     );
     if has_vietnamese_diacritic(&out.text) && is_valid_vietnamese(&out.text, allow_teencode) {
@@ -220,6 +236,7 @@ fn try_collapse_triple_vowel(
                 TelexOptions {
                     modern_orthography,
                     w_to_u_horn: true,
+                    input_method: InputMethod::Telex,
                 },
             );
             if has_vietnamese_diacritic(&out.text)
@@ -244,7 +261,10 @@ fn try_swap_vowel_pair(
     for i in 0..bytes.len().saturating_sub(1) {
         let a = bytes[i].to_ascii_lowercase();
         let b = bytes[i + 1].to_ascii_lowercase();
-        if !matches!((a, b), (b'a', b'o') | (b'o', b'u') | (b'e', b'i')) {
+        if !matches!(
+            (a, b),
+            (b'a', b'o') | (b'o', b'u') | (b'e', b'i') | (b'i', b'a')
+        ) {
             continue;
         }
         let mut swapped = bytes.to_vec();
@@ -255,6 +275,7 @@ fn try_swap_vowel_pair(
                 TelexOptions {
                     modern_orthography,
                     w_to_u_horn: true,
+                    input_method: InputMethod::Telex,
                 },
             );
             if has_vietnamese_diacritic(&out.text)
@@ -288,6 +309,122 @@ fn repair_composed_tail(composed: &str, allow_teencode: bool) -> Option<String> 
         }
     }
     None
+}
+
+fn try_checked_coda_missing_tone(composed: &str, allow_teencode: bool) -> Option<String> {
+    const TABLE: &[(&str, &str)] = &[
+        ("khăc", "khắc"),
+        ("đươc", "được"),
+        ("trươc", "trước"),
+        ("nươc", "nước"),
+        ("bươc", "bước"),
+        ("ngươc", "ngược"),
+        ("thươc", "thước"),
+        ("cươc", "cước"),
+        ("lươc", "lược"),
+        ("nhươc", "nhược"),
+        ("dươc", "dược"),
+        ("phươc", "phước"),
+        ("rât", "rất"),
+        ("nhât", "nhất"),
+        ("tât", "tất"),
+        ("mât", "mất"),
+        ("chât", "chất"),
+        ("đât", "đất"),
+        ("thât", "thật"),
+        ("vât", "vật"),
+        ("phât", "phật"),
+        ("bât", "bất"),
+        ("cât", "cất"),
+        ("lât", "lật"),
+        ("gât", "gật"),
+        ("môt", "một"),
+        ("tôt", "tốt"),
+        ("côt", "cột"),
+        ("đôt", "đột"),
+        ("bôt", "bột"),
+        ("nôt", "nốt"),
+        ("sôt", "sốt"),
+        ("hôp", "hộp"),
+        ("nôp", "nộp"),
+        ("lôp", "lốp"),
+        ("xôp", "xốp"),
+        ("hơp", "hợp"),
+        ("lơp", "lớp"),
+        ("khơp", "khớp"),
+        ("bơt", "bớt"),
+        ("đơt", "đợt"),
+        ("rơt", "rớt"),
+        ("vơt", "vợt"),
+        ("biêt", "biết"),
+        ("thiêt", "thiết"),
+        ("tiêt", "tiết"),
+        ("kiêt", "kiệt"),
+        ("diêt", "diệt"),
+        ("nhiêt", "nhiệt"),
+        ("quyêt", "quyết"),
+        ("tuyêt", "tuyệt"),
+        ("duyêt", "duyệt"),
+        ("thuyêt", "thuyết"),
+        ("tiêp", "tiếp"),
+        ("nghiêp", "nghiệp"),
+        ("kiêp", "kiếp"),
+        ("băc", "bắc"),
+        ("chăc", "chắc"),
+        ("đăc", "đặc"),
+        ("săc", "sắc"),
+        ("tăc", "tắc"),
+        ("măc", "mặc"),
+        ("găp", "gặp"),
+        ("săp", "sắp"),
+        ("khăp", "khắp"),
+        ("lăp", "lặp"),
+        ("căp", "cặp"),
+        ("năp", "nắp"),
+        ("băp", "bắp"),
+        ("câp", "cấp"),
+        ("châp", "chấp"),
+        ("đâp", "đập"),
+        ("gâp", "gấp"),
+        ("hâp", "hấp"),
+        ("lâp", "lập"),
+        ("nhâp", "nhập"),
+        ("thâp", "thấp"),
+        ("tâp", "tập"),
+        ("đôc", "độc"),
+        ("gôc", "gốc"),
+        ("tôc", "tốc"),
+        ("côc", "cốc"),
+        ("sôc", "sốc"),
+        ("hôc", "hốc"),
+        ("lôc", "lộc"),
+        ("môc", "mốc"),
+        ("ngôc", "ngốc"),
+        ("thưc", "thức"),
+        ("sưc", "sức"),
+        ("chưc", "chức"),
+        ("trưc", "trực"),
+        ("lưc", "lực"),
+        ("mưc", "mực"),
+        ("bưc", "bức"),
+        ("tưc", "tức"),
+        ("đưc", "đức"),
+        ("nhưc", "nhức"),
+        ("bưt", "bứt"),
+        ("đưt", "đứt"),
+        ("dưt", "dứt"),
+        ("mưt", "mứt"),
+        ("nưt", "nứt"),
+        ("vưt", "vứt"),
+    ];
+    let lower = composed.to_lowercase();
+    let &(_, target) = TABLE.iter().find(|&&(stem, _)| stem == lower)?;
+    let out = apply_case_pattern(composed, target);
+    if is_valid_vietnamese(&out, allow_teencode) {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

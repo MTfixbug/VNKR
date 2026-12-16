@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
-use viet_config::{AppConfig, CONFIG_RELOAD_EVENT_NAME};
+use viet_config::{AppConfig, InputMethod, CONFIG_RELOAD_EVENT_NAME};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
@@ -275,9 +275,12 @@ fn update_tray_icon(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_M
         ..Default::default()
     };
     let tip = if mode_vi {
-        "VNKR 1.7.1 — Tiếng Việt (Telex)"
+        match AppConfig::load_or_create_default().input_method {
+            InputMethod::Vni => "VNKR 1.8.0 — Tiếng Việt (VNI)",
+            InputMethod::Telex => "VNKR 1.8.0 — Tiếng Việt (Telex)",
+        }
     } else {
-        "VNKR 1.7.1 — English"
+        "VNKR 1.8.0 — English"
     };
     copy_wide_slice(&mut nid.szTip, tip);
     unsafe {

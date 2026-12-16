@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use viet_config::{
     config_path, debug_log_path, AppConfig, ConfigLang, ConfigWatcher, DiagnosticLogger,
-    ToggleHotkey,
+    InputMethod as ConfigInputMethod, ToggleHotkey,
 };
-use viet_engine::{EngineConfig, KeyAction, LangMode, TelexEngine};
+use viet_engine::{EngineConfig, InputMethod, KeyAction, LangMode, TelexEngine};
 use windows::core::{implement, Error, IUnknown, Interface, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -237,6 +237,10 @@ impl ServiceState {
 fn to_engine_config(cfg: &AppConfig) -> EngineConfig {
     EngineConfig {
         enabled: cfg.enabled,
+        input_method: match cfg.input_method {
+            ConfigInputMethod::Telex => InputMethod::Telex,
+            ConfigInputMethod::Vni => InputMethod::Vni,
+        },
         modern_orthography: cfg.modern_orthography,
         spell_check: cfg.spell_check,
         restore_on_invalid: cfg.restore_on_invalid,
@@ -1061,13 +1065,17 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 if let Some(ch) = translated_char {
                     let can_try_recompose = {
                         let st = self.state.borrow();
+                        let valid_key = match st.app_config.input_method {
+                            ConfigInputMethod::Telex => matches!(
+                                ch.to_ascii_lowercase(),
+                                's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w' | 'a' | 'e' | 'o' | 'd'
+                            ),
+                            ConfigInputMethod::Vni => ch.is_ascii_digit(),
+                        };
                         !st.suppress_recompose
                             && st.engine.current_raw().is_empty()
                             && st.engine.mode() == LangMode::Vi
-                            && matches!(
-                                ch.to_ascii_lowercase(),
-                                's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w' | 'a' | 'e' | 'o' | 'd'
-                            )
+                            && valid_key
                     };
                     if can_try_recompose {
                         let peek_res = Rc::new(RefCell::new(None));
@@ -1315,8 +1323,10 @@ impl ITfCompositionSink_Impl for VietTextService_Impl {
         _pcomposition: Option<&ITfComposition>,
     ) -> Result<()> {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            *self.comp_slot.borrow_mut() = None;
-            self.state.borrow_mut().engine.reset();
+            let had_active_comp = self.comp_slot.borrow_mut().take().is_some();
+            if had_active_comp {
+                self.state.borrow_mut().engine.reset();
+            }
         }));
         Ok(())
     }
