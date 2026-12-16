@@ -21,10 +21,10 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardLayout, GetKeyboardState, GetKeyState, LoadKeyboardLayoutW, SendInput,
     ToUnicodeEx, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KLF_NOTELLSHELL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_3,
-    VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
-    VK_UP,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KLF_NOTELLSHELL, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_3, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN};
 use windows::Win32::UI::TextServices::{
@@ -163,6 +163,7 @@ struct ServiceState {
     start_instant: Instant,
     last_reload_ms: u64,
     last_site_host: Option<String>,
+    suppress_recompose: bool,
 }
 
 impl ServiceState {
@@ -192,6 +193,7 @@ impl ServiceState {
             start_instant: Instant::now(),
             last_reload_ms: 0,
             last_site_host: None,
+            suppress_recompose: false,
         }
     }
 
@@ -263,6 +265,14 @@ fn is_win_vk(vk: u16) -> bool {
     vk == VK_LWIN.0 || vk == VK_RWIN.0
 }
 
+fn is_shift_vk(vk: u16) -> bool {
+    vk == VK_SHIFT.0 || vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0
+}
+
+fn is_modifier_vk(vk: u16) -> bool {
+    is_ctrl_vk(vk) || is_alt_vk(vk) || is_win_vk(vk) || is_shift_vk(vk)
+}
+
 fn should_eat_backspace(has_raw: bool, has_undo: bool, has_selection: bool) -> bool {
     !has_selection && (has_raw || has_undo)
 }
@@ -283,44 +293,73 @@ fn is_navigation_or_commit_vk(vk: u16) -> bool {
     )
 }
 
-fn should_eat_enter(has_raw: bool, has_comp: bool, has_selection: bool) -> bool {
-    !has_selection && (has_raw || has_comp)
+fn should_eat_ctrl_shortcut(
+    ctrl_down: bool,
+    alt_down: bool,
+    win_down: bool,
+    vk: u16,
+    has_raw: bool,
+    has_comp: bool,
+) -> bool {
+    ctrl_down && !alt_down && !win_down && !is_modifier_vk(vk) && (has_raw || has_comp)
 }
 
-fn replay_enter_key(lparam: LPARAM) {
+fn should_eat_navigation_or_enter(
+    vk: u16,
+    has_raw: bool,
+    has_comp: bool,
+    has_selection: bool,
+) -> bool {
+    !has_selection && (has_raw || has_comp) && (vk == VK_RETURN.0 || is_navigation_or_commit_vk(vk))
+}
+
+fn make_kbd_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0x564E_4B52,
+            },
+        },
+    }
+}
+
+fn replay_key(vk: u16, lparam: LPARAM, ensure_ctrl: bool) {
     let scan_code = ((lparam.0 >> 16) & 0xFF) as u16;
-    let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_RETURN,
-                    wScan: scan_code,
-                    dwFlags: KEYBD_EVENT_FLAGS(0),
-                    time: 0,
-                    dwExtraInfo: 0x564E_4B52,
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_RETURN,
-                    wScan: scan_code,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0x564E_4B52,
-                },
-            },
-        },
-    ];
+    let ext = if (lparam.0 & 0x0100_0000) != 0 {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    let need_ctrl = ensure_ctrl
+        && !is_key_down_vk(VK_CONTROL.0 as i32)
+        && !is_key_down_vk(VK_LCONTROL.0 as i32)
+        && !is_key_down_vk(VK_RCONTROL.0 as i32);
+
+    let mut inputs = Vec::with_capacity(4);
+    if need_ctrl {
+        inputs.push(make_kbd_input(VK_CONTROL, 0x1D, KEYBD_EVENT_FLAGS(0)));
+    }
+    inputs.push(make_kbd_input(VIRTUAL_KEY(vk), scan_code, ext));
+    inputs.push(make_kbd_input(
+        VIRTUAL_KEY(vk),
+        scan_code,
+        ext | KEYEVENTF_KEYUP,
+    ));
+    if need_ctrl {
+        inputs.push(make_kbd_input(VK_CONTROL, 0x1D, KEYEVENTF_KEYUP));
+    }
+
     let sent = unsafe { SendInput(&inputs, core::mem::size_of::<INPUT>() as i32) };
     if sent == 0 {
         let hwnd = unsafe { GetFocus() };
         if !hwnd.0.is_null() {
             unsafe {
-                let _ = PostMessageW(hwnd, WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), lparam);
+                let _ = PostMessageW(hwnd, WM_KEYDOWN, WPARAM(vk as usize), lparam);
             }
         }
     }
@@ -453,6 +492,15 @@ impl VietTextService {
     }
 
     fn commit_current_if_any(&self, ctx: Option<&ITfContext>, client_id: u32) {
+        self.commit_current_with_mode(ctx, client_id, true);
+    }
+
+    fn commit_current_with_mode(
+        &self,
+        ctx: Option<&ITfContext>,
+        client_id: u32,
+        allow_async_end: bool,
+    ) {
         if is_password_or_disabled_context(ctx) {
             self.state.borrow_mut().engine.reset();
             *self.comp_slot.borrow_mut() = None;
@@ -488,17 +536,27 @@ impl VietTextService {
                     _dll_ref: DllRefGuard::new(),
                 }
                 .into();
-                if !self.request_edit_sync(c, client_id, &sess) {
+                if !self.request_edit_sync(c, client_id, &sess) && allow_async_end {
                     self.end_active_composition(ctx, client_id);
                 }
-            } else {
+            } else if allow_async_end {
                 self.end_active_composition(ctx, client_id);
             }
             if let Some(m) = switch_mode {
                 self.sync_mode_ui(m);
             }
-        } else {
+        } else if allow_async_end {
             self.end_active_composition(ctx, client_id);
+        } else if let Some(c) = ctx {
+            let has_comp = { self.comp_slot.borrow().is_some() };
+            if has_comp {
+                let sess: ITfEditSession = EndCompositionSession {
+                    comp_slot: Rc::clone(&self.comp_slot),
+                    _dll_ref: DllRefGuard::new(),
+                }
+                .into();
+                let _ = self.request_edit_sync(c, client_id, &sess);
+            }
         }
     }
 }
@@ -697,29 +755,39 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 return Ok(FALSE);
             }
 
-            // Ctrl+key, Alt+key, or Win+key shortcuts (e.g., Ctrl+A, Ctrl+C, Alt+Tab, Win+R, Win+V) pass through untouched.
-            if ctrl_down || alt_down || win_down {
+            if is_modifier_vk(vk) {
+                return Ok(FALSE);
+            }
+
+            if ctrl_down && !alt_down && !win_down {
+                self.state.borrow_mut().suppress_recompose = true;
+                return Ok(BOOL::from(should_eat_ctrl_shortcut(
+                    ctrl_down, alt_down, win_down, vk, has_raw, has_comp,
+                )));
+            }
+
+            // Alt+key or Win+key shortcuts (e.g., Alt+Tab, Win+Space) pass through untouched.
+            if alt_down || win_down {
+                self.state.borrow_mut().suppress_recompose = true;
                 if has_raw || has_comp {
-                    self.commit_current_if_any(pic, client_id);
+                    self.commit_current_with_mode(pic, client_id, false);
                 }
                 return Ok(FALSE);
             }
 
-            if is_navigation_or_commit_vk(vk) {
-                if has_raw || has_comp {
-                    self.commit_current_if_any(pic, client_id);
+            if vk == VK_RETURN.0 || is_navigation_or_commit_vk(vk) {
+                if vk == VK_RETURN.0 || vk == VK_DELETE.0 {
+                    self.state.borrow_mut().suppress_recompose = true;
                 }
-                return Ok(FALSE);
-            }
-
-            if vk == VK_RETURN.0 {
                 if has_raw || has_comp {
                     let has_sel = self.has_non_empty_selection(pic, client_id);
                     if has_sel {
                         self.abandon_composition_preserving_selection(pic, client_id);
                         return Ok(FALSE);
                     }
-                    return Ok(BOOL::from(should_eat_enter(has_raw, has_comp, has_sel)));
+                    return Ok(BOOL::from(should_eat_navigation_or_enter(
+                        vk, has_raw, has_comp, has_sel,
+                    )));
                 }
                 return Ok(FALSE);
             }
@@ -731,11 +799,14 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                         self.abandon_composition_preserving_selection(pic, client_id);
                         return Ok(FALSE);
                     }
+                    self.state.borrow_mut().suppress_recompose = false;
                     return Ok(BOOL::from(should_eat_backspace(has_raw, has_undo, has_sel)));
                 }
+                self.state.borrow_mut().suppress_recompose = false;
                 return Ok(FALSE);
             }
             if vk == VK_ESCAPE.0 {
+                self.state.borrow_mut().suppress_recompose = true;
                 return Ok(BOOL::from(has_raw));
             }
 
@@ -837,6 +908,19 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
             if !enabled {
                 return Ok(FALSE);
             }
+            if ctrl_down && !alt_down && !win_down && !is_modifier_vk(vk) {
+                self.state.borrow_mut().suppress_recompose = true;
+                let has_raw_or_comp = {
+                    let st = self.state.borrow();
+                    !st.engine.current_raw().is_empty()
+                } || self.comp_slot.borrow().is_some();
+                if has_raw_or_comp {
+                    self.commit_current_if_any(pic, client_id);
+                    replay_key(vk, lparam, true);
+                    return Ok(TRUE);
+                }
+                return Ok(FALSE);
+            }
             if ctrl_down || alt_down || win_down {
                 return Ok(FALSE);
             }
@@ -850,14 +934,17 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     self.abandon_composition_preserving_selection(pic, client_id);
                     return Ok(FALSE);
                 }
-            } else if vk == VK_RETURN.0 {
+            } else if vk == VK_RETURN.0 || is_navigation_or_commit_vk(vk) {
+                if vk == VK_RETURN.0 || vk == VK_DELETE.0 {
+                    self.state.borrow_mut().suppress_recompose = true;
+                }
                 let has_raw_or_comp = {
                     let st = self.state.borrow();
                     !st.engine.current_raw().is_empty()
                 } || self.comp_slot.borrow().is_some();
                 if has_raw_or_comp {
                     self.commit_current_if_any(pic, client_id);
-                    replay_enter_key(lparam);
+                    replay_key(vk, lparam, false);
                     return Ok(TRUE);
                 }
                 return Ok(FALSE);
@@ -878,7 +965,8 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 if let Some(ch) = translated_char {
                     let can_try_recompose = {
                         let st = self.state.borrow();
-                        st.engine.current_raw().is_empty()
+                        !st.suppress_recompose
+                            && st.engine.current_raw().is_empty()
                             && st.engine.mode() == LangMode::Vi
                             && matches!(
                                 ch.to_ascii_lowercase(),
@@ -944,8 +1032,10 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 let action = if vk == VK_BACK.0 {
                     st.engine.process_backspace()
                 } else if vk == VK_ESCAPE.0 {
+                    st.suppress_recompose = true;
                     st.engine.escape_restore()
                 } else if let Some(ch) = translated_char {
+                    st.suppress_recompose = false;
                     let now_ms = st.now_ms();
                     st.engine.process_char(ch, now_ms)
                 } else {
@@ -1122,6 +1212,7 @@ impl ITfThreadMgrEventSink_Impl for VietTextService_Impl {
                 let mut st = self.state.borrow_mut();
                 st.engine.reset();
                 st.hotkey.reset();
+                st.suppress_recompose = false;
                 st.reload_config_if_needed(true);
                 st.apply_focus_context();
                 st.engine.mode()
@@ -1256,12 +1347,28 @@ mod tests {
     }
 
     #[test]
-    fn enter_eaten_only_when_composing_without_selection() {
+    fn ctrl_shortcut_eaten_when_composing_and_excludes_modifiers() {
+        assert!(should_eat_ctrl_shortcut(true, false, false, 'A' as u16, true, false));
+        assert!(should_eat_ctrl_shortcut(true, false, false, 'A' as u16, false, true));
+        assert!(!should_eat_ctrl_shortcut(true, false, false, 'A' as u16, false, false));
+        assert!(!should_eat_ctrl_shortcut(true, false, false, VK_CONTROL.0, true, true));
+        assert!(!should_eat_ctrl_shortcut(true, false, false, VK_SHIFT.0, true, true));
+        assert!(!should_eat_ctrl_shortcut(true, true, false, 'A' as u16, true, true));
+        assert!(!should_eat_ctrl_shortcut(true, false, true, 'A' as u16, true, true));
+    }
+
+    #[test]
+    fn navigation_and_enter_eaten_only_when_composing_without_selection() {
         assert!(!is_navigation_or_commit_vk(VK_RETURN.0));
-        assert!(should_eat_enter(true, false, false));
-        assert!(should_eat_enter(false, true, false));
-        assert!(should_eat_enter(true, true, false));
-        assert!(!should_eat_enter(true, true, true));
-        assert!(!should_eat_enter(false, false, false));
+        assert!(is_navigation_or_commit_vk(VK_DELETE.0));
+        assert!(is_navigation_or_commit_vk(VK_HOME.0));
+        assert!(should_eat_navigation_or_enter(VK_RETURN.0, true, false, false));
+        assert!(should_eat_navigation_or_enter(VK_RETURN.0, false, true, false));
+        assert!(should_eat_navigation_or_enter(VK_DELETE.0, true, true, false));
+        assert!(should_eat_navigation_or_enter(VK_LEFT.0, true, false, false));
+        assert!(!should_eat_navigation_or_enter(VK_RETURN.0, true, true, true));
+        assert!(!should_eat_navigation_or_enter(VK_DELETE.0, true, true, true));
+        assert!(!should_eat_navigation_or_enter('A' as u16, true, true, false));
+        assert!(!should_eat_navigation_or_enter(VK_RETURN.0, false, false, false));
     }
 }

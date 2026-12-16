@@ -6,7 +6,7 @@
 
 **Bộ gõ tiếng Việt Telex cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
 
-[![Release](https://img.shields.io/badge/version-v1.6.5-C84B31)](https://github.com/MTfixbug/VNKR/releases)
+[![Release](https://img.shields.io/badge/version-v1.6.6-C84B31)](https://github.com/MTfixbug/VNKR/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](https://github.com/MTfixbug/VNKR)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](https://github.com/MTfixbug/VNKR)
 
@@ -30,19 +30,19 @@
 
 | Tệp | Dùng cho |
 |---|---|
-| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`1.79 MB`), có giao diện đồ họa và chế độ dòng lệnh |
+| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`1.85 MB`), có giao diện đồ họa và chế độ dòng lệnh |
 
 Chỉ tải từ trang [Releases](https://github.com/MTfixbug/VNKR/releases) của repo này.
 
 **Yêu cầu:** Windows 11 (64-bit). Cần quyền Administrator một lần để đăng ký bộ gõ vào hệ thống.
 
-**Kiểm tra file tải về (`v1.6.5`):**
+**Kiểm tra file tải về (`v1.6.6`):**
 
 ```powershell
 Get-FileHash .\VNKR-Setup.exe -Algorithm SHA256
 ```
 
-SHA256 chính thức của `VNKR-Setup.exe` (`v1.6.5`, `1,876,992 bytes`): `8B142CAE38F2440D60C58F6BC7DE7DF782533824AB3C2BBD97642775C52A0BD8`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
+SHA256 chính thức của `VNKR-Setup.exe` (`v1.6.6`, `1,939,968 bytes`): `9EFCF5A411DDB1A3C477CE249E61C576328EB67B4FE9D9A5C7F88B6AD49646F6`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
 
 > **Windows SmartScreen cảnh báo "unknown publisher"?** File phát hành hiện chưa gắn chữ ký số. Sau khi đối chiếu mã băm khớp, chọn *More info*, rồi *Run anyway*.
 
@@ -149,8 +149,9 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 - Biểu tượng `V` / `E` trên khay hệ thống và Language Bar, đồng bộ ngay khi đổi chế độ.
 - Cửa sổ Cài đặt có chế độ thu gọn (4 tùy chọn chính) và chế độ nâng cao, hỗ trợ DPI từng màn hình.
 - Chữ đang gõ không bị gạch chân theo mặc định. Bật lại trong Cài đặt, Nâng cao, **Hiện gạch dưới khi đang gõ**.
-- Khi bôi đen văn bản (`Ctrl + A` hoặc kéo chuột) rồi bấm `Backspace` giữa chừng một từ đang gõ, ứng dụng xóa toàn bộ vùng chọn thay vì chỉ một ký tự.
+- Khi bôi đen văn bản (`Ctrl + A` hoặc kéo chuột) rồi bấm `Backspace` giữa chừng một từ đang gõ, ứng dụng xóa toàn bộ vùng chọn thay vì chỉ một ký tự và không tự nối nhầm vào từ cũ khi gõ tiếp.
 - Khi đang ghép dở một từ và nhấn `Enter` trực tiếp trong ứng dụng chat (như Zalo), VNKR chốt sạch composition trước khi gửi phím `Enter` để không bị xuống dòng hoặc nhảy con trỏ về đầu.
+- Tự kiểm tra bản cập nhật mới từ GitHub Releases (có thể bật/tắt trong Cài đặt, Nâng cao): khi có bản mới, tray hiển thị thông báo Windows 11 và hỏi xác nhận trước khi tải và cài đặt tự động.
 
 ### Phím tắt chuyển Anh và Việt
 
@@ -200,7 +201,7 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 | Chữ nhảy loạn, mất ký tự | Hai bộ gõ chạy cùng lúc | Thoát UniKey, EVKey và tắt khởi động cùng Windows của chúng |
 | Từ tiếng Anh bị thêm dấu | Từ không nằm trong danh sách bảo vệ | Bấm `Esc` trước khi gõ Space để lấy lại phím gốc. Với ứng dụng hoặc website gõ nhiều tiếng Anh, đặt `En` trong `[per_app]` hoặc `[per_site]` |
 | `w` đầu từ ra `ư` | Tùy chọn `w_to_u_horn` bật mặc định | Tắt trong Cài đặt, Nâng cao, **Gõ w đứng đầu ra ư** |
-| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_6_5.dll` |
+| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_6_6.dll` |
 | Cần gửi log khi báo lỗi | | Bật Nâng cao, **Ghi log chẩn đoán**, tái hiện lỗi, rồi đính kèm `diagnostic.log` vào issue |
 
 Chưa có trong bảng? [Tìm trong Issues](https://github.com/MTfixbug/VNKR/issues?q=is%3Aissue) trước, rồi mở issue mới kèm tên ứng dụng đang gõ và các phím bạn bấm.

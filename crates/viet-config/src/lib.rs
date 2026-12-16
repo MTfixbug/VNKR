@@ -83,6 +83,7 @@ pub struct AppConfig {
     pub auto_start: bool,
     pub diagnostic_log: bool,
     pub show_underline: bool,
+    pub auto_check_update: bool,
     pub per_app: BTreeMap<String, ConfigLang>,
     pub per_site: BTreeMap<String, ConfigLang>,
     pub macros: BTreeMap<String, String>,
@@ -104,6 +105,7 @@ impl Default for AppConfig {
             auto_start: true,
             diagnostic_log: false,
             show_underline: false,
+            auto_check_update: true,
             per_app: BTreeMap::new(),
             per_site: BTreeMap::new(),
             macros: BTreeMap::new(),
@@ -357,6 +359,7 @@ fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
         "auto_start" => set_bool(&mut cfg.auto_start, value),
         "diagnostic_log" => set_bool(&mut cfg.diagnostic_log, value),
         "show_underline" => set_bool(&mut cfg.show_underline, value),
+        "auto_check_update" => set_bool(&mut cfg.auto_check_update, value),
         "pause_auto_secs" => {
             if let Value::Int(n) = value {
                 cfg.pause_auto_secs = n;
@@ -411,6 +414,7 @@ impl AppConfig {
         let _ = writeln!(out, "auto_start = {}", self.auto_start);
         let _ = writeln!(out, "diagnostic_log = {}", self.diagnostic_log);
         let _ = writeln!(out, "show_underline = {}", self.show_underline);
+        let _ = writeln!(out, "auto_check_update = {}", self.auto_check_update);
 
         out.push_str("\n[per_app]\n");
         for (key, lang) in &self.per_app {
@@ -721,6 +725,17 @@ mod tests {
     }
 
     #[test]
+    fn auto_check_update_toml_round_trip() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.auto_check_update);
+        cfg.auto_check_update = false;
+        let toml = cfg.to_toml();
+        assert!(toml.contains("auto_check_update = false"));
+        let parsed = AppConfig::from_toml(&toml);
+        assert!(!parsed.auto_check_update);
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let cfg = AppConfig::default();
         assert!(cfg.enabled);
@@ -736,6 +751,7 @@ mod tests {
         assert!(cfg.auto_start);
         assert!(!cfg.diagnostic_log);
         assert!(!cfg.show_underline);
+        assert!(cfg.auto_check_update);
         assert!(cfg.per_app.is_empty());
         assert!(cfg.per_site.is_empty());
         assert!(cfg.macros.is_empty());

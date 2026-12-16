@@ -1,4 +1,4 @@
-//! Pure Win32 Settings window for VNKR v1.6.5 (calm light theme, PerMonitorV2 DPI, native layout).
+//! Pure Win32 Settings window for VNKR v1.6.6 (calm light theme, PerMonitorV2 DPI, native layout).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
@@ -91,12 +91,13 @@ const ID_CHK_SPELL_CHECK: i32 = 124;
 const ID_CHK_RESTORE_INVALID: i32 = 125;
 const ID_CHK_DIAG_LOG: i32 = 126;
 const ID_CHK_SHOW_UNDERLINE: i32 = 127;
-const ID_LBL_MACROS: i32 = 128;
-const ID_EDIT_MACROS: i32 = 129;
-const ID_LBL_PER_APP: i32 = 130;
-const ID_LBL_PER_SITE: i32 = 131;
-const ID_EDIT_PER_APP: i32 = 132;
-const ID_EDIT_PER_SITE: i32 = 133;
+const ID_CHK_AUTO_UPDATE: i32 = 128;
+const ID_LBL_MACROS: i32 = 129;
+const ID_EDIT_MACROS: i32 = 130;
+const ID_LBL_PER_APP: i32 = 131;
+const ID_LBL_PER_SITE: i32 = 132;
+const ID_EDIT_PER_APP: i32 = 133;
+const ID_EDIT_PER_SITE: i32 = 134;
 
 const ID_BTN_TOGGLE_ADV: i32 = 201;
 const ID_BTN_OPEN_DIR: i32 = 202;
@@ -353,6 +354,7 @@ fn populate_controls(hwnd: HWND) {
     set_check(hwnd, ID_CHK_RESTORE_INVALID, cfg.restore_on_invalid);
     set_check(hwnd, ID_CHK_DIAG_LOG, cfg.diagnostic_log);
     set_check(hwnd, ID_CHK_SHOW_UNDERLINE, cfg.show_underline);
+    set_check(hwnd, ID_CHK_AUTO_UPDATE, cfg.auto_check_update);
 
     let idx = match cfg.toggle_hotkey {
         ToggleHotkey::CtrlShift => 0u8,
@@ -379,6 +381,7 @@ fn save_from_controls(hwnd: HWND) {
     cfg.restore_on_invalid = is_checked(hwnd, ID_CHK_RESTORE_INVALID);
     cfg.diagnostic_log = is_checked(hwnd, ID_CHK_DIAG_LOG);
     cfg.show_underline = is_checked(hwnd, ID_CHK_SHOW_UNDERLINE);
+    cfg.auto_check_update = is_checked(hwnd, ID_CHK_AUTO_UPDATE);
 
     cfg.toggle_hotkey = match SELECTED_HOTKEY.load(Ordering::Relaxed) {
         1 => ToggleHotkey::AltZ,
@@ -668,7 +671,7 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sub,
                 "STATIC",
-                "Phiên bản 1.6.5 · Vietnam Keyboard Rust · make by Tấn Phúc",
+                "Phiên bản 1.6.6 · Vietnam Keyboard Rust · make by Tấn Phúc",
                 WINDOW_EX_STYLE(0),
                 0,
                 [72, 39, 448, 18],
@@ -770,8 +773,17 @@ unsafe extern "system" fn settings_wnd_proc(
                 "Hiện gạch dưới khi đang gõ",
                 WINDOW_EX_STYLE(0),
                 (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
-                [36, 385, 250, 22],
+                [36, 385, 228, 22],
                 ID_CHK_SHOW_UNDERLINE,
+            );
+            create_ctrl(
+                ctx_body,
+                "BUTTON",
+                "Tự kiểm tra cập nhật mới",
+                WINDOW_EX_STYLE(0),
+                (BS_AUTOCHECKBOX as u32) | WS_TABSTOP.0,
+                [276, 385, 228, 22],
+                ID_CHK_AUTO_UPDATE,
             );
 
             create_ctrl(
@@ -1103,7 +1115,7 @@ pub fn show_settings_window(icon: HICON) {
     let x = ((screen_w - init_w) / 2).max(40);
     let y = ((screen_h - EXPANDED_H) / 2).max(40);
 
-    let title_w = to_wide_nul("VNKR 1.6.5 — Cài đặt");
+    let title_w = to_wide_nul("VNKR 1.6.6 — Cài đặt");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED,

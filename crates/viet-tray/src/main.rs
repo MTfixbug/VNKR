@@ -5,9 +5,11 @@
 mod autostart;
 mod format;
 mod settings_ui;
+mod updater;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Mutex;
 
 use viet_config::{AppConfig, CONFIG_RELOAD_EVENT_NAME};
 use windows::core::PCWSTR;
@@ -25,42 +27,58 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, IsDialogMessageW,
-    KillTimer, LoadIconW, LoadImageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetTimer, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO, IDI_APPLICATION,
-    IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    KillTimer, LoadIconW, LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO,
+    IDI_APPLICATION, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, MSG,
+    MSGFLT_ALLOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const TRAY_CLASS: &str = "VNKRTrayClass";
 const TRAY_MUTEX: &str = "Local\\VNKR_TrayMutex";
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_APP_MODE_CHANGED: u32 = WM_APP + 101;
+const WM_APP_UPDATE_RESULT: u32 = WM_APP + 102;
+const WM_APP_UPDATE_ERR: u32 = WM_APP + 103;
 
 const ID_MENU_SETTINGS: usize = 2001;
 const ID_MENU_OPEN_DIR: usize = 2002;
 const ID_MENU_EXIT: usize = 2003;
+const ID_MENU_CHECK_UPDATE: usize = 2004;
+const ID_MENU_INSTALL_UPDATE: usize = 2005;
+
 const TIMER_RESET_RELOAD_EVENT: usize = 3001;
+const TIMER_UPDATE_INITIAL: usize = 3002;
+const TIMER_UPDATE_PERIODIC: usize = 3003;
+const UPDATE_INITIAL_DELAY_MS: u32 = 15_000;
+const UPDATE_PERIODIC_MS: u32 = 6 * 60 * 60 * 1000;
 
 static WINDOW_ICON_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static BADGE_VI_ICON: AtomicIsize = AtomicIsize::new(0);
 static BADGE_EN_ICON: AtomicIsize = AtomicIsize::new(0);
 static RELOAD_EVENT_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static PENDING_UPDATE: Mutex<Option<updater::ReleaseInfo>> = Mutex::new(None);
+static LAST_NOTIFIED_VERSION: Mutex<Option<String>> = Mutex::new(None);
+static LAST_UPDATE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn to_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn copy_tip(dst: &mut [u16; 128], tip: &str) {
+fn copy_wide_slice(dst: &mut [u16], text: &str) {
     dst.fill(0);
-    for (i, u) in tip.encode_utf16().take(127).enumerate() {
+    let max_len = dst.len().saturating_sub(1);
+    for (i, u) in text.encode_utf16().take(max_len).enumerate() {
         dst[i] = u;
     }
 }
@@ -254,14 +272,144 @@ fn update_tray_icon(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_M
         ..Default::default()
     };
     let tip = if mode_vi {
-        "VNKR 1.6.5 — Tiếng Việt (Telex)"
+        "VNKR 1.6.6 — Tiếng Việt (Telex)"
     } else {
-        "VNKR 1.6.5 — English"
+        "VNKR 1.6.6 — English"
     };
-    copy_tip(&mut nid.szTip, tip);
+    copy_wide_slice(&mut nid.szTip, tip);
     unsafe {
         let _ = Shell_NotifyIconW(action, &nid);
     }
+}
+
+fn show_tray_notification(hwnd: HWND, title: &str, body: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    copy_wide_slice(&mut nid.szInfoTitle, title);
+    copy_wide_slice(&mut nid.szInfo, body);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn show_msgbox(hwnd: HWND, title: &str, text: &str, flags: u32) -> i32 {
+    let t_w = to_wide_nul(title);
+    let m_w = to_wide_nul(text);
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            PCWSTR(m_w.as_ptr()),
+            PCWSTR(t_w.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE(flags),
+        )
+        .0
+    }
+}
+
+fn start_update_check(hwnd: HWND, manual: bool) {
+    if CHECK_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = updater::check_latest_release(env!("CARGO_PKG_VERSION"));
+        CHECK_IN_PROGRESS.store(false, Ordering::SeqCst);
+        let target = HWND(hwnd_raw as *mut _);
+        match res {
+            Ok(Some(info)) => {
+                if let Ok(mut guard) = PENDING_UPDATE.lock() {
+                    *guard = Some(info);
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        target,
+                        WM_APP_UPDATE_RESULT,
+                        WPARAM(usize::from(manual)),
+                        LPARAM(1),
+                    );
+                }
+            }
+            Ok(None) => {
+                if let Ok(mut guard) = PENDING_UPDATE.lock() {
+                    *guard = None;
+                }
+                if manual {
+                    unsafe {
+                        let _ = PostMessageW(target, WM_APP_UPDATE_RESULT, WPARAM(1), LPARAM(0));
+                    }
+                }
+            }
+            Err(err) => {
+                if manual {
+                    if let Ok(mut guard) = LAST_UPDATE_ERROR.lock() {
+                        *guard = Some(err);
+                    }
+                    unsafe {
+                        let _ = PostMessageW(target, WM_APP_UPDATE_ERR, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn prompt_and_install_update(hwnd: HWND) {
+    let info_opt = PENDING_UPDATE.lock().ok().and_then(|g| g.clone());
+    let Some(info) = info_opt else {
+        return;
+    };
+
+    let msg = format!(
+        "Đã có phiên bản VNKR mới (v{}).\nPhiên bản hiện tại: v{}\n\nBạn có muốn tải và cài đặt bản mới ngay không?",
+        info.version,
+        env!("CARGO_PKG_VERSION")
+    );
+    let choice = show_msgbox(
+        hwnd,
+        "VNKR — Cập nhật phần mềm",
+        &msg,
+        MB_YESNO.0 | MB_ICONQUESTION.0,
+    );
+    if choice != IDYES.0 {
+        return;
+    }
+
+    if INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let note = format!("Đang tải VNKR v{} từ GitHub...", info.version);
+    show_tray_notification(hwnd, "Đang tải bản cập nhật VNKR", &note);
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = updater::download_and_launch_installer(&info);
+        INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+        if let Err(err) = res {
+            if let Ok(mut guard) = LAST_UPDATE_ERROR.lock() {
+                *guard = Some(err);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_UPDATE_ERR,
+                    WPARAM(1),
+                    LPARAM(0),
+                );
+            }
+        }
+    });
 }
 
 pub fn signal_config_reload() {
@@ -283,12 +431,35 @@ fn show_context_menu(hwnd: HWND) {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
+    let pending_ver = PENDING_UPDATE
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|i| i.version.clone()));
+    let m_update_ready = pending_ver
+        .as_ref()
+        .map(|v| to_wide_nul(&format!("Cập nhật lên v{v}...")));
     let m_settings = to_wide_nul("Cài đặt VNKR...");
+    let m_check_update = to_wide_nul("Kiểm tra cập nhật...");
     let m_dir = to_wide_nul("Mở thư mục cấu hình && Log");
     let m_exit = to_wide_nul("Thoát");
 
     unsafe {
+        if let Some(lbl_w) = &m_update_ready {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_MENU_INSTALL_UPDATE,
+                PCWSTR(lbl_w.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING, ID_MENU_SETTINGS, PCWSTR(m_settings.as_ptr()));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_MENU_CHECK_UPDATE,
+            PCWSTR(m_check_update.as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_STRING, ID_MENU_OPEN_DIR, PCWSTR(m_dir.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_MENU_EXIT, PCWSTR(m_exit.as_ptr()));
@@ -323,12 +494,63 @@ unsafe extern "system" fn tray_wnd_proc(
                 settings_ui::show_settings_window(icon);
             } else if ev == WM_RBUTTONUP {
                 show_context_menu(hwnd);
+            } else if ev == NIN_BALLOONUSERCLICK {
+                prompt_and_install_update(hwnd);
             }
             LRESULT(0)
         }
         WM_APP_MODE_CHANGED => {
             let is_vi = wparam.0 != 0;
             update_tray_icon(hwnd, NIM_MODIFY, is_vi);
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_RESULT => {
+            let manual = wparam.0 != 0;
+            let has_update = lparam.0 != 0;
+            if has_update {
+                if manual {
+                    prompt_and_install_update(hwnd);
+                } else if let Some(ver) = PENDING_UPDATE
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|i| i.version.clone()))
+                {
+                    let already_notified = LAST_NOTIFIED_VERSION
+                        .lock()
+                        .ok()
+                        .is_some_and(|g| g.as_deref() == Some(ver.as_str()));
+                    if !already_notified {
+                        if let Ok(mut guard) = LAST_NOTIFIED_VERSION.lock() {
+                            *guard = Some(ver.clone());
+                        }
+                        show_tray_notification(
+                            hwnd,
+                            &format!("VNKR có bản cập nhật mới (v{ver})"),
+                            "Nhấn vào thông báo này để tải và cài đặt, hoặc bỏ qua.",
+                        );
+                    }
+                }
+            } else if manual {
+                let text = format!(
+                    "VNKR v{} đang là phiên bản mới nhất.",
+                    env!("CARGO_PKG_VERSION")
+                );
+                show_msgbox(
+                    hwnd,
+                    "VNKR — Kiểm tra cập nhật",
+                    &text,
+                    MB_OK.0 | MB_ICONINFORMATION.0,
+                );
+            }
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_ERR => {
+            let err = LAST_UPDATE_ERROR
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or_else(|| "Không kiểm tra hoặc tải được bản cập nhật.".to_string());
+            show_msgbox(hwnd, "VNKR — Lỗi cập nhật", &err, MB_OK.0 | MB_ICONERROR.0);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -338,16 +560,27 @@ unsafe extern "system" fn tray_wnd_proc(
                 if raw != 0 {
                     let _ = ResetEvent(HANDLE(raw as *mut _));
                 }
+            } else if wparam.0 == TIMER_UPDATE_INITIAL {
+                let _ = KillTimer(hwnd, TIMER_UPDATE_INITIAL);
+                if AppConfig::load_or_create_default().auto_check_update {
+                    start_update_check(hwnd, false);
+                }
+            } else if wparam.0 == TIMER_UPDATE_PERIODIC
+                && AppConfig::load_or_create_default().auto_check_update
+            {
+                start_update_check(hwnd, false);
             }
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             match id {
+                ID_MENU_INSTALL_UPDATE => prompt_and_install_update(hwnd),
                 ID_MENU_SETTINGS => {
                     let icon = HICON(WINDOW_ICON_HANDLE.load(Ordering::Relaxed) as *mut _);
                     settings_ui::show_settings_window(icon);
                 }
+                ID_MENU_CHECK_UPDATE => start_update_check(hwnd, true),
                 ID_MENU_OPEN_DIR => settings_ui::open_data_folder(hwnd),
                 ID_MENU_EXIT => {
                     update_tray_icon(hwnd, NIM_DELETE, true);
@@ -434,6 +667,12 @@ fn main() {
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_MODE_CHANGED, MSGFLT_ALLOW, None);
         }
         update_tray_icon(hwnd, NIM_ADD, cfg.enabled);
+        if cfg.auto_check_update {
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_UPDATE_INITIAL, UPDATE_INITIAL_DELAY_MS, None);
+                let _ = SetTimer(hwnd, TIMER_UPDATE_PERIODIC, UPDATE_PERIODIC_MS, None);
+            }
+        }
         if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--open-settings")) {
             settings_ui::show_settings_window(icon);
         }

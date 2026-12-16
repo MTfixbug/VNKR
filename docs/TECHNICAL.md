@@ -1,4 +1,4 @@
-# Tài liệu Kỹ thuật VNKR (`1.6.5`)
+# Tài liệu Kỹ thuật VNKR (`1.6.6`)
 
 Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
 
@@ -70,7 +70,8 @@ VNKR/
     │   ├── build.rs                   # Biên dịch resource (.rc + manifest PerMonitorV2) qua windres
     │   ├── viet-tray.rc / .manifest
     │   └── src/
-    │       ├── main.rs                # System Tray icon V/E, menu, Named Mutex, ConfigReload Event
+    │       ├── main.rs                # System Tray icon V/E, menu, thông báo cập nhật, Named Mutex, ConfigReload Event
+    │       ├── updater.rs             # Kiểm tra GitHub Releases API & tải bộ cài HTTPS qua WinHTTP
     │       ├── settings_ui.rs         # Cửa sổ Cài đặt Win32 thuần (Thu gọn / Mở rộng, Owner-Draw)
     │       ├── autostart.rs           # Đồng bộ khóa HKCU\...\Run\VNKR
     │       └── format.rs              # Parse/format multiline Macros, Per-App, Per-Site
@@ -153,21 +154,22 @@ VNKR/
 | `auto_start` | `bool` | `true` | Khởi động `vnkr-tray.exe` cùng Windows |
 | `diagnostic_log` | `bool` | `false` | Ghi log chẩn đoán cục bộ tại `%LOCALAPPDATA%\VNKR\diagnostic.log` (`MAX_LOG_BYTES = 1_048_576`) |
 | `show_underline` | `bool` | `false` | `false`: ẩn nét gạch dưới khi đang gõ; `true`: hiện gạch dưới TSF chuẩn |
+| `auto_check_update` | `bool` | `true` | Tự kiểm tra bản cập nhật mới từ GitHub Releases và hỏi qua thông báo Windows 11 |
 | `[per_app]` | `Table<exe, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên `.exe` (vd `code.exe = "En"`) |
 | `[per_site]` | `Table<host, Vi\|En>` | `{}` | Ghi nhớ ngôn ngữ theo tên miền trình duyệt (vd `github.com = "En"`) |
 | `[macros]` | `Table<key, value>` | `{}` | Bảng từ gõ tắt (hỗ trợ đa dòng `\n` và đường dẫn Windows) |
 
 ### 5.2 Tệp cài đặt & Khóa Registry
-- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_6_5.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
+- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_6_6.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
 - **Registry:**
-  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_6_5.dll` (`ThreadingModel = Apartment`).
+  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_6_6.dll` (`ThreadingModel = Apartment`).
   - `HKLM\SOFTWARE\Microsoft\CTF\TIP\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` → LanguageProfile `0x0000042A` (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}`) và các TSF categories.
   - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VNKR` → metadata cài đặt và gỡ cài đặt trong Settings Windows.
   - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`VNKR`) → tự khởi động khay hệ thống khi bật `auto_start`.
 
 ---
 
-## 6. Build, Kiểm thử & Checksum bản `1.6.5`
+## 6. Build, Kiểm thử & Checksum bản `1.6.6`
 
 ```powershell
 . .\scripts\env.ps1
@@ -177,19 +179,20 @@ cargo test --release -p viet-engine --test bench_15_criteria -- --nocapture
 .\scripts\build-installer.ps1
 ```
 
-- **Kết quả kiểm thử (`1.6.5`):** `80 passed; 0 failed` (`viet-config`: 19, `viet-engine` unit: 14, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `viet-setup`: 4, `viet-tray`: 3, `viet-tsf`: 11); `clippy -D warnings` sạch (`0` lỗi).
-- **Tài nguyên tiến trình nền (`vnkr-tray.exe`):** `1.70 MB` Private / `11.17 MB` Working Set.
+- **Kết quả kiểm thử (`1.6.6`):** `85 passed; 0 failed` (`viet-config`: 20, `viet-engine` unit: 14, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `viet-setup`: 4, `viet-tray`: 6, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
+- **Tài nguyên tiến trình nền (`vnkr-tray.exe`):** `1.76 MB` Private / `11.44 MB` Working Set.
 
-| Tệp (`1.6.5`) | Kích thước | SHA256 |
+| Tệp (`1.6.6`) | Kích thước | SHA256 |
 |---|---|---|
-| `dist\VNKR-Setup.exe` | `1,876,992 bytes` (`1.79 MB`) | `8B142CAE38F2440D60C58F6BC7DE7DF782533824AB3C2BBD97642775C52A0BD8` |
-| `vnkr_tsf_1_6_5.dll` | `521,728 bytes` | `6EDD1D456D5A567BD0B11FA8E4FE4DA0302F337C28BED94B183D56CB11C4EC62` |
-| `vnkr-tray.exe` | `563,200 bytes` | `413D6625259A7E942D69413F6D130E40C378A6F5E578A329E3A534932122D63C` |
+| `dist\VNKR-Setup.exe` | `1,939,968 bytes` (`1.85 MB`) | `9EFCF5A411DDB1A3C477CE249E61C576328EB67B4FE9D9A5C7F88B6AD49646F6` |
+| `vnkr_tsf_1_6_6.dll` | `522,752 bytes` | `DE773048DE9F2F46023050FEDC98C1696C32FC90F81BCEC613464B1EA6966C6A` |
+| `vnkr-tray.exe` | `625,152 bytes` | `2F01B09AC7430B36FC744E4F40AC64FB7C5CFD1BCBC7EE18A8AC775C1FFD3A51` |
 
 ---
 
 ## 7. Lịch sử phiên bản
 
+- **1.6.6:** Sửa triệt để lỗi `Ctrl+A` + phím tắt/điều hướng trong `viet-tsf` (tránh commit sớm trong `OnTestKeyDown` trên phím modifier, giữ `Ctrl+<key>`/`Delete`/`Enter`/điều hướng để commit đồng bộ trong `OnKeyDown` rồi phát lại phím, thêm cờ `suppress_recompose` ngăn tái dựng từ cũ sau thao tác xóa/cắt); bổ sung kiểm tra cập nhật tự động từ GitHub Releases qua WinHTTP kèm thông báo Windows 11 và hỏi xác nhận trước khi tải cài.
 - **1.6.5:** Sửa lỗi nhấn `Enter` khi đang gõ dở chưa bấm `Space` trên Zalo/Electron/Chromium làm xuống dòng hoặc nhảy con trỏ về đầu đoạn (`OnTestKeyDown` giữ `VK_RETURN`, commit đồng bộ xong phát lại `SendInput`, bỏ qua `SetText`/`set_caret_at_end` thừa khi chuỗi trong composition đã khớp).
 - **1.6.3:** Sửa lỗi nhấn `Ctrl+A` rồi `Backspace`/`Delete` khi chưa bấm `Space` chỉ xóa 1 ký tự cuối; thêm `HasNonEmptySelectionSession`, sửa cờ `RequestEditSession` và bảo toàn vùng chọn khi kết thúc composition.
 - **1.6.2:** Tinh giản giao diện Win32 Cài đặt và Bộ cài; thêm tùy chọn `Hiện gạch dưới khi đang gõ` (`show_underline`, mặc định `false`).

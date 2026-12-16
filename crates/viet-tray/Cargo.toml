@@ -1,6 +1,6 @@
 [package]
 name = "viet-tray"
-version = "1.6.5"
+version = "1.6.6"
 edition = "2021"
 
 [dependencies]
@@ -12,6 +12,7 @@ version = "0.58"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Pure Win32 single-file installer UI for VNKR v1.6.5.
+//! Pure Win32 single-file installer UI for VNKR v1.6.6.
 
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU8, Ordering};
 
@@ -457,7 +457,7 @@ unsafe extern "system" fn setup_wnd_proc(
                 );
             }
 
-            create_ctrl(title_ctx, "STATIC", "VNKR 1.6.5", 0, [76, 17, 220, 24], ID_TITLE);
+            create_ctrl(title_ctx, "STATIC", "VNKR 1.6.6", 0, [76, 17, 220, 24], ID_TITLE);
             create_ctrl(
                 sub_ctx,
                 "STATIC",
@@ -586,7 +586,7 @@ unsafe extern "system" fn setup_wnd_proc(
                         Ok(msg) => {
                             refresh_state_ui(hwnd);
                             set_text(hwnd, ID_STATUS, "Cài đặt hoàn tất.");
-                            msgbox(hwnd, "VNKR 1.6.5", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
+                            msgbox(hwnd, "VNKR 1.6.6", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
                         }
                         Err(err) => {
                             set_text(hwnd, ID_STATUS, "Cài đặt thất bại.");
@@ -607,7 +607,7 @@ unsafe extern "system" fn setup_wnd_proc(
                             Ok(msg) => {
                                 refresh_state_ui(hwnd);
                                 set_text(hwnd, ID_STATUS, "Đã gỡ cài đặt.");
-                                msgbox(hwnd, "VNKR 1.6.5", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
+                                msgbox(hwnd, "VNKR 1.6.6", &msg, MB_OK.0 | MB_ICONINFORMATION.0);
                             }
                             Err(err) => {
                                 set_text(hwnd, ID_STATUS, "Gỡ cài đặt lỗi.");
@@ -659,7 +659,7 @@ fn run_gui() -> i32 {
             .unwrap_or(HICON::default())
     };
     let class_w = to_wide_nul(SETUP_CLASS);
-    let title_w = to_wide_nul("Cài đặt VNKR 1.6.5");
+    let title_w = to_wide_nul("Cài đặt VNKR 1.6.6");
 
     let wc = WNDCLASSW {
         lpfnWndProc: Some(setup_wnd_proc),
@@ -748,7 +748,7 @@ fn main() {
                     if !silent {
                         msgbox(
                             HWND::default(),
-                            "VNKR 1.6.5",
+                            "VNKR 1.6.6",
                             &msg,
                             MB_OK.0 | MB_ICONINFORMATION.0,
                         );
