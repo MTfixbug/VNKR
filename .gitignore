@@ -1,0 +1,8 @@
+/target
+/dist/
+/docs/references/
+/.commandcode/
+*.log
+*.pdb
+.vs/
+Thumbs.db

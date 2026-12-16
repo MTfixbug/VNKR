@@ -1,0 +1,844 @@
+#![forbid(unsafe_code)]
+
+//! Core Vietnamese Telex processing engine for VietRustIME.
+//!
+//! Features:
+//! - Free-order Telex (Telex-only, no VNI)
+//! - Mức 2 fast-typing final digraph transposition repair (`gn`/`hn`/`hc`)
+//! - Strict Vietnamese phonology validation
+//! - IT/Code Shield (protects identifiers, paths, URLs, CLI/infra keywords)
+//! - Context-aware EN ↔ VI auto-switching with 5s manual pause and instant Backspace Undo
+//! - Custom macro expansion
+
+pub mod phonology;
+pub mod shield;
+pub mod telex;
+pub mod typo;
+
+use std::collections::BTreeMap;
+
+use phonology::{has_vietnamese_diacritic, is_teencode_word, is_valid_vietnamese};
+use shield::{
+    has_english_cluster, is_ambiguous_short_word, is_en_mode_protected_word,
+    is_english_context_function_word, is_it_keyword, is_it_structural_char, is_known_english_word,
+    is_structural_it_token,
+};
+use telex::{apply_telex_with_options, reconstruct_telex_from_unicode, TelexOptions};
+use typo::repair_fast_typo;
+
+pub fn engine_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LangMode {
+    Vi,
+    En,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineConfig {
+    pub enabled: bool,
+    /// `false` = old style (`hòa, thúy`), `true` = new style (`hoà, thuý`).
+    pub modern_orthography: bool,
+    pub spell_check: bool,
+    pub restore_on_invalid: bool,
+    pub auto_switch: bool,
+    pub typo_repair: bool,
+    pub teencode: bool,
+    pub w_to_u_horn: bool,
+    pub pause_auto_secs: u64,
+    pub macros: BTreeMap<String, String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            modern_orthography: false,
+            spell_check: true,
+            restore_on_invalid: true,
+            auto_switch: true,
+            typo_repair: true,
+            teencode: true,
+            w_to_u_horn: true,
+            pause_auto_secs: 5,
+            macros: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitReason {
+    Normal,
+    AutoSwitchToEn,
+    AutoSwitchToVi,
+    TypoRepaired,
+    RestoredInvalid,
+    ItShield,
+    MacroExpanded,
+    ManualEscape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordState {
+    Empty,
+    ComposingVi,
+    RawPassThrough,
+    ItProtected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Let host app handle the key normally (used when disabled, or boundary on empty buffer).
+    PassThrough,
+    /// Replace active composition with `text` (`raw` is the raw typed ASCII sequence).
+    UpdateComposition {
+        text: String,
+        raw: String,
+        state: WordState,
+    },
+    /// Commit final word (with trailing `boundary` char appended if `boundary` was `Some(c)`).
+    Commit {
+        text: String,
+        switch_mode: Option<LangMode>,
+        reason: CommitReason,
+    },
+    /// Undo the immediately preceding auto-switch / typo repair / macro expansion on Backspace.
+    UndoLast {
+        replace_len_utf16: usize,
+        replacement: String,
+        restored_mode: Option<LangMode>,
+    },
+}
+
+pub struct TelexEngine {
+    config: EngineConfig,
+    mode: LangMode,
+    pause_until_ms: u64,
+    raw: String,
+    it_protected: bool,
+    consecutive_en_words: u8,
+}
+
+impl TelexEngine {
+    const MAX_TOKEN_LEN: usize = 256;
+
+    pub fn new(config: EngineConfig) -> Self {
+        Self {
+            config,
+            mode: LangMode::Vi,
+            pause_until_ms: 0,
+            raw: String::with_capacity(32),
+            it_protected: false,
+            consecutive_en_words: 0,
+        }
+    }
+
+    #[inline]
+    fn telex_opts(&self) -> TelexOptions {
+        TelexOptions {
+            modern_orthography: self.config.modern_orthography,
+            w_to_u_horn: self.config.w_to_u_horn,
+        }
+    }
+
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    pub fn set_config(&mut self, config: EngineConfig) {
+        self.config = config;
+        if !self.config.enabled {
+            self.reset();
+        }
+    }
+
+    pub fn mode(&self) -> LangMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: LangMode) {
+        self.mode = mode;
+        self.consecutive_en_words = 0;
+    }
+
+    pub fn set_manual_mode(&mut self, mode: LangMode, now_ms: u64) {
+        self.mode = mode;
+        let pause_ms = self.config.pause_auto_secs.saturating_mul(1_000);
+        self.pause_until_ms = now_ms.saturating_add(pause_ms);
+        self.consecutive_en_words = 0;
+    }
+
+    pub fn is_auto_switch_paused(&self, now_ms: u64) -> bool {
+        now_ms < self.pause_until_ms
+    }
+
+    pub fn has_pending_undo(&self) -> bool {
+        false
+    }
+
+    pub fn current_raw(&self) -> &str {
+        &self.raw
+    }
+
+    pub fn current_text(&self) -> String {
+        if self.raw.is_empty() {
+            return String::new();
+        }
+        if self.it_protected || self.mode == LangMode::En {
+            return self.raw.clone();
+        }
+        let lower = self.raw.to_ascii_lowercase();
+        if is_it_keyword(&lower) {
+            return self.raw.clone();
+        }
+        apply_telex_with_options(&self.raw, self.telex_opts()).text
+    }
+
+    pub fn reset(&mut self) {
+        self.raw.clear();
+        self.it_protected = false;
+        self.consecutive_en_words = 0;
+    }
+
+    pub fn process_char(&mut self, ch: char, now_ms: u64) -> KeyAction {
+        if !self.config.enabled {
+            return KeyAction::PassThrough;
+        }
+
+        // Handle non-ASCII / control characters safely.
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                return self.commit_boundary(Some(ch), now_ms);
+            }
+            if !self.raw.is_empty() {
+                let act = self.commit_boundary(None, now_ms);
+                return act;
+            }
+            return KeyAction::PassThrough;
+        }
+
+        if !ch.is_ascii() {
+            if !self.raw.is_empty() {
+                return self.commit_boundary(Some(ch), now_ms);
+            }
+            return KeyAction::PassThrough;
+        }
+
+        // Token continuation vs boundary check:
+        if ch.is_ascii_alphabetic() {
+            if self.raw.len() >= Self::MAX_TOKEN_LEN {
+                self.it_protected = true;
+            }
+            self.raw.push(ch);
+            return self.build_update_action();
+        }
+
+        if self.can_continue_it_token(ch) {
+            if self.raw.len() >= Self::MAX_TOKEN_LEN {
+                self.it_protected = true;
+            }
+            self.raw.push(ch);
+            self.it_protected = true;
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::ItProtected,
+            };
+        }
+
+        // Standalone leading IT char (digits, paths, flags like `--raw`, dotfiles like `.env`, `$var`, `#def`, `_id`)
+        if self.raw.is_empty()
+            && (ch.is_ascii_digit()
+                || matches!(ch, '/' | '\\' | '~' | '@' | '-' | '.' | '_' | '$' | '#'))
+        {
+            self.raw.push(ch);
+            self.it_protected = true;
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::ItProtected,
+            };
+        }
+
+        // Word boundary character
+        self.commit_boundary(Some(ch), now_ms)
+    }
+
+    pub fn process_backspace(&mut self) -> KeyAction {
+        if !self.config.enabled {
+            return KeyAction::PassThrough;
+        }
+
+        if self.raw.is_empty() {
+            // Method A (UniKey/EVKey standard): once a word is committed, Backspace only deletes normal chars.
+            self.consecutive_en_words = 0;
+            return KeyAction::PassThrough;
+        }
+
+        self.raw.pop();
+        if self.raw.is_empty() {
+            self.it_protected = false;
+            return KeyAction::UpdateComposition {
+                text: String::new(),
+                raw: String::new(),
+                state: WordState::Empty,
+            };
+        }
+        self.it_protected = is_structural_it_token(&self.raw)
+            || self.raw.chars().all(|c| !c.is_ascii_alphabetic());
+        self.build_update_action()
+    }
+
+    /// Re-hydrate an already committed Vietnamese word immediately before the caret when the user
+    /// moves back / deletes a trailing space and presses a Telex modifier or tone key (`sữa` + `r` -> `sửa`).
+    pub fn try_recompose_word(&mut self, left_word: &str, ch: char) -> Option<KeyAction> {
+        if !self.config.enabled || self.mode != LangMode::Vi || !self.raw.is_empty() {
+            return None;
+        }
+        let lower_ch = ch.to_ascii_lowercase();
+        if !matches!(
+            lower_ch,
+            's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w' | 'a' | 'e' | 'o' | 'd'
+        ) {
+            return None;
+        }
+        if left_word.is_empty() || left_word.chars().count() > 12 {
+            return None;
+        }
+        if !left_word.chars().all(|c| c.is_alphabetic()) {
+            return None;
+        }
+
+        let left_lower = left_word.to_lowercase();
+        if is_known_english_word(&left_lower)
+            || is_it_keyword(&left_lower)
+            || has_english_cluster(&left_lower)
+        {
+            return None;
+        }
+
+        let base_raw = reconstruct_telex_from_unicode(left_word, self.telex_opts())?;
+        let mut next_raw = String::with_capacity(base_raw.len() + 1);
+        next_raw.push_str(&base_raw);
+        next_raw.push(ch);
+
+        let out = apply_telex_with_options(&next_raw, self.telex_opts());
+        let mut unchanged = String::with_capacity(left_word.len() + 1);
+        unchanged.push_str(left_word);
+        unchanged.push(ch);
+        if out.text == unchanged {
+            return None;
+        }
+
+        if lower_ch != 'z' && !is_valid_vietnamese(&out.text, self.config.teencode) {
+            return None;
+        }
+
+        self.raw = next_raw;
+        self.it_protected = false;
+        self.consecutive_en_words = 0;
+        Some(KeyAction::UpdateComposition {
+            text: out.text,
+            raw: self.raw.clone(),
+            state: WordState::ComposingVi,
+        })
+    }
+
+    pub fn escape_restore(&mut self) -> KeyAction {
+        if self.raw.is_empty() {
+            return KeyAction::PassThrough;
+        }
+        let raw = std::mem::take(&mut self.raw);
+        self.it_protected = false;
+        self.consecutive_en_words = 0;
+        KeyAction::Commit {
+            text: raw,
+            switch_mode: None,
+            reason: CommitReason::ManualEscape,
+        }
+    }
+
+    pub fn commit_boundary(&mut self, boundary: Option<char>, now_ms: u64) -> KeyAction {
+        if self.raw.is_empty() {
+            return KeyAction::PassThrough;
+        }
+
+        let raw = std::mem::take(&mut self.raw);
+        let was_it_protected = std::mem::replace(&mut self.it_protected, false);
+        let paused = self.is_auto_switch_paused(now_ms);
+        let lower = raw.to_ascii_lowercase();
+
+        // 1. Check Macros first (including keys with digits, `_`, `-`, `.`, or camelCase)
+        if let Some(mut text) = self.lookup_macro(&raw, &lower).cloned() {
+            self.consecutive_en_words = 0;
+            if let Some(b) = boundary {
+                text.push(b);
+            }
+            return KeyAction::Commit {
+                text,
+                switch_mode: None,
+                reason: CommitReason::MacroExpanded,
+            };
+        }
+
+        // 2. Structural IT/Code Shield or built-in IT keyword
+        if was_it_protected || is_structural_it_token(&raw) || is_it_keyword(&lower) {
+            let mut switch_mode = None;
+            if is_it_keyword(&lower) && self.mode == LangMode::Vi {
+                self.consecutive_en_words = self.consecutive_en_words.saturating_add(1);
+                if self.config.auto_switch && !paused && self.consecutive_en_words >= 2 {
+                    switch_mode = Some(LangMode::En);
+                    self.mode = LangMode::En;
+                }
+            } else {
+                self.consecutive_en_words = 0;
+            }
+            let mut text = raw;
+            if let Some(b) = boundary {
+                text.push(b);
+            }
+            return KeyAction::Commit {
+                text,
+                switch_mode,
+                reason: CommitReason::ItShield,
+            };
+        }
+
+        // 3. Mode-specific evaluation
+        let (final_word, switch_mode, reason, next_en_streak) = match self.mode {
+            LangMode::Vi => self.evaluate_vi_commit(&raw, &lower, paused),
+            LangMode::En => self.evaluate_en_commit(&raw, &lower, paused),
+        };
+        self.consecutive_en_words = next_en_streak;
+
+        if let Some(new_mode) = switch_mode {
+            self.mode = new_mode;
+            self.consecutive_en_words = 0;
+        }
+
+        let mut text = final_word;
+        if let Some(b) = boundary {
+            text.push(b);
+        }
+
+        KeyAction::Commit {
+            text,
+            switch_mode,
+            reason,
+        }
+    }
+
+    fn can_continue_it_token(&self, ch: char) -> bool {
+        if self.raw.is_empty() {
+            return false;
+        }
+        if ch.is_ascii_digit() {
+            return true;
+        }
+        if matches!(ch, '-' | '.' | ':') {
+            // `-`, `.`, or `:` acts as a boundary when the token is ALREADY a valid Vietnamese word
+            // with diacritic (e.g., `học-sinh`, `Việt-Nam`, `trường.`, `ví dụ:`), while continuing
+            // IT/kebab/domain tokens (`kebab-case`, `obj.dir`, `config.toml`, `raw.txt`, `core.rs`, `var:`).
+            if self.it_protected || self.mode == LangMode::En {
+                return true;
+            }
+            let lower = self.raw.to_ascii_lowercase();
+            if is_it_keyword(&lower) || is_known_english_word(&lower) {
+                return true;
+            }
+            let telex = apply_telex_with_options(&self.raw, self.telex_opts());
+            return !(has_vietnamese_diacritic(&telex.text)
+                && is_valid_vietnamese(&telex.text, self.config.teencode));
+        }
+        is_it_structural_char(ch)
+    }
+
+    fn build_update_action(&mut self) -> KeyAction {
+        if self.it_protected || is_structural_it_token(&self.raw) {
+            self.it_protected = true;
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::ItProtected,
+            };
+        }
+
+        if self.mode == LangMode::En {
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::RawPassThrough,
+            };
+        }
+
+        let lower = self.raw.to_ascii_lowercase();
+        if is_it_keyword(&lower) {
+            return KeyAction::UpdateComposition {
+                text: self.raw.clone(),
+                raw: self.raw.clone(),
+                state: WordState::ItProtected,
+            };
+        }
+
+        let out = apply_telex_with_options(&self.raw, self.telex_opts());
+        KeyAction::UpdateComposition {
+            text: out.text,
+            raw: self.raw.clone(),
+            state: WordState::ComposingVi,
+        }
+    }
+
+    fn lookup_macro(&self, raw: &str, lower: &str) -> Option<&String> {
+        self.config
+            .macros
+            .get(raw)
+            .or_else(|| self.config.macros.get(lower))
+    }
+
+    fn evaluate_vi_commit(
+        &self,
+        raw: &str,
+        lower: &str,
+        paused: bool,
+    ) -> (String, Option<LangMode>, CommitReason, u8) {
+        // Continuation of an active English phrase (after >= 1 genuine English/IT word):
+        // keep connector words (`is`, `of`, `as`, `or`, `in`, `to`, ...) as English and switch cleanly!
+        if self.config.auto_switch
+            && !paused
+            && self.consecutive_en_words >= 1
+            && is_english_context_function_word(lower)
+        {
+            return (
+                raw.to_string(),
+                Some(LangMode::En),
+                CommitReason::AutoSwitchToEn,
+                0,
+            );
+        }
+
+        // Known unambiguous English word in Vi mode: preserve this word as English, and switch to En
+        // globally ONLY after 2 consecutive English/IT words so mixed VI+EN prose stays in Vi mode!
+        if self.config.auto_switch
+            && !paused
+            && is_known_english_word(lower)
+            && !is_ambiguous_short_word(lower)
+        {
+            let next_streak = self.consecutive_en_words.saturating_add(1);
+                let switch = if next_streak >= 2 {
+                    Some(LangMode::En)
+                } else {
+                    None
+                };
+                let reason = if switch.is_some() {
+                    CommitReason::AutoSwitchToEn
+                } else {
+                    CommitReason::Normal
+                };
+            return (raw.to_string(), switch, reason, next_streak);
+        }
+
+        let telex = apply_telex_with_options(raw, self.telex_opts());
+
+        // Teencode check (`zui`, `zẻ`, `zậy`, `ziệc`, `dzô`, `đc`, `k`, `ko`, ...)
+        if self.config.teencode && is_teencode_word(&telex.text.to_lowercase()) {
+            return (telex.text, None, CommitReason::Normal, 0);
+        }
+
+        // Valid Vietnamese syllable?
+        if is_valid_vietnamese(&telex.text, self.config.teencode) {
+            return (telex.text, None, CommitReason::Normal, 0);
+        }
+
+        // Preserve deliberate Telex double/triple-key escapes (`aaa`->`aa`, `caff`->`caf`, `www`->`ww`, `ass`->`as`),
+        // unless it matches a known English word or cluster (`classes`, `coffee`, etc.).
+        if telex.escaped && !is_known_english_word(lower) && !has_english_cluster(lower) {
+            return (telex.text, None, CommitReason::Normal, 0);
+        }
+
+        // Mức 2 fast-typing typo transposition & missing-circumflex repair
+        if self.config.typo_repair {
+            if let Some(repaired) = repair_fast_typo(
+                raw,
+                &telex.text,
+                self.config.modern_orthography,
+                self.config.teencode,
+            ) {
+                return (repaired, None, CommitReason::TypoRepaired, 0);
+            }
+        }
+
+        // Only count as English if it matches an English dictionary word or a real English consonant cluster
+        // (NEVER jump to En mode merely because a mistyped Vietnamese word used `f/j/w/z`!)
+        if self.config.auto_switch
+            && !paused
+            && !is_ambiguous_short_word(lower)
+            && (is_known_english_word(lower) || has_english_cluster(lower))
+        {
+            let next_streak = self.consecutive_en_words.saturating_add(1);
+            let switch = if next_streak >= 2 {
+                Some(LangMode::En)
+            } else {
+                None
+            };
+            let reason = if switch.is_some() {
+                CommitReason::AutoSwitchToEn
+            } else {
+                CommitReason::Normal
+            };
+            return (raw.to_string(), switch, reason, next_streak);
+        }
+
+        if self.config.spell_check && self.config.restore_on_invalid && telex.transformed {
+            return (raw.to_string(), None, CommitReason::RestoredInvalid, 0);
+        }
+
+        (telex.text, None, CommitReason::Normal, 0)
+    }
+
+    fn evaluate_en_commit(
+        &self,
+        raw: &str,
+        lower: &str,
+        paused: bool,
+    ) -> (String, Option<LangMode>, CommitReason, u8) {
+        if !self.config.auto_switch || paused || is_ambiguous_short_word(lower) {
+            return (raw.to_string(), None, CommitReason::Normal, 0);
+        }
+
+        if is_en_mode_protected_word(lower) {
+            return (raw.to_string(), None, CommitReason::Normal, 0);
+        }
+
+        let telex = apply_telex_with_options(raw, self.telex_opts());
+        if telex.transformed
+            && has_vietnamese_diacritic(&telex.text)
+            && is_valid_vietnamese(&telex.text, self.config.teencode)
+        {
+            return (
+                telex.text,
+                Some(LangMode::Vi),
+                CommitReason::AutoSwitchToVi,
+                0,
+            );
+        }
+
+        if self.config.typo_repair {
+            if let Some(repaired) = repair_fast_typo(
+                raw,
+                &telex.text,
+                self.config.modern_orthography,
+                self.config.teencode,
+            ) {
+                if has_vietnamese_diacritic(&repaired) {
+                    return (
+                        repaired,
+                        Some(LangMode::Vi),
+                        CommitReason::AutoSwitchToVi,
+                        0,
+                    );
+                }
+            }
+        }
+
+        (raw.to_string(), None, CommitReason::Normal, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn type_seq(engine: &mut TelexEngine, input: &str, now_ms: u64) -> String {
+        let mut doc = String::new();
+        let mut comp_len_chars = 0usize;
+
+        for ch in input.chars() {
+            match engine.process_char(ch, now_ms) {
+                KeyAction::PassThrough => {
+                    comp_len_chars = 0;
+                    doc.push(ch);
+                }
+                KeyAction::UpdateComposition { text, .. } => {
+                    let keep = doc.chars().count().saturating_sub(comp_len_chars);
+                    doc = doc.chars().take(keep).collect();
+                    doc.push_str(&text);
+                    comp_len_chars = text.chars().count();
+                }
+                KeyAction::Commit { text, .. } => {
+                    let keep = doc.chars().count().saturating_sub(comp_len_chars);
+                    doc = doc.chars().take(keep).collect();
+                    doc.push_str(&text);
+                    comp_len_chars = 0;
+                }
+                KeyAction::UndoLast {
+                    replace_len_utf16,
+                    replacement,
+                    ..
+                } => {
+                    let mut utf16_units: Vec<u16> = doc.encode_utf16().collect();
+                    let new_len = utf16_units.len().saturating_sub(replace_len_utf16);
+                    utf16_units.truncate(new_len);
+                    doc = String::from_utf16_lossy(&utf16_units);
+                    doc.push_str(&replacement);
+                    comp_len_chars = 0;
+                }
+            }
+        }
+        doc
+    }
+
+    #[test]
+    fn smoke_version() {
+        assert!(!engine_version().is_empty());
+    }
+
+    #[test]
+    fn mixed_infra_sentence_and_autoswitch() {
+        let mut eng = TelexEngine::new(EngineConfig::default());
+        assert_eq!(
+            type_seq(&mut eng, "check laij server proxmox giups minhf vowis ", 100),
+            "check lại server proxmox giúp mình với "
+        );
+
+        let mut eng2 = TelexEngine::new(EngineConfig::default());
+        assert_eq!(
+            type_seq(&mut eng2, "this makes sense ", 100),
+            "this makes sense "
+        );
+        assert_eq!(eng2.mode(), LangMode::En);
+        assert_eq!(type_seq(&mut eng2, "xin chafo ", 200), "xin chào ");
+        assert_eq!(eng2.mode(), LangMode::Vi);
+    }
+
+    #[test]
+    fn backspace_and_manual_pause_work() {
+        let mut eng = TelexEngine::new(EngineConfig::default());
+        assert_eq!(type_seq(&mut eng, "this makes ", 100), "this makes ");
+        assert_eq!(eng.mode(), LangMode::En);
+
+        // Method A: Backspace after Space passes through (does not rewrite prior word).
+        assert_eq!(eng.process_backspace(), KeyAction::PassThrough);
+        assert_eq!(eng.mode(), LangMode::En);
+
+        eng.set_manual_mode(LangMode::Vi, 1_000);
+        assert!(eng.is_auto_switch_paused(4_000));
+        assert!(!eng.is_auto_switch_paused(6_000));
+    }
+
+    #[test]
+    fn macro_expansion_and_escape_work() {
+        let mut cfg = EngineConfig::default();
+        cfg.macros.insert("vn".to_string(), "Việt Nam".to_string());
+        let mut eng = TelexEngine::new(cfg);
+
+        assert_eq!(type_seq(&mut eng, "vn ", 100), "Việt Nam ");
+        assert_eq!(eng.process_backspace(), KeyAction::PassThrough);
+
+        // Esc mid-word restores raw ASCII cleanly.
+        assert_eq!(type_seq(&mut eng, "truongwf", 200), "trường");
+        assert_eq!(
+            eng.escape_restore(),
+            KeyAction::Commit {
+                text: "truongwf".to_string(),
+                switch_mode: None,
+                reason: CommitReason::ManualEscape,
+            }
+        );
+    }
+
+    #[test]
+    fn recompose_committed_word_changes_tone_cleanly() {
+        let mut eng = TelexEngine::new(EngineConfig::default());
+
+        assert_eq!(
+            eng.try_recompose_word("sữa", 'r'),
+            Some(KeyAction::UpdateComposition {
+                text: "sửa".to_string(),
+                raw: "suwaxr".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        // Subsequent edits continue inside the active composition seamlessly
+        assert_eq!(
+            eng.process_char('s', 100),
+            KeyAction::UpdateComposition {
+                text: "sứa".to_string(),
+                raw: "suwaxrs".to_string(),
+                state: WordState::ComposingVi,
+            }
+        );
+        assert_eq!(
+            eng.process_char('z', 110),
+            KeyAction::UpdateComposition {
+                text: "sưa".to_string(),
+                raw: "suwaxrsz".to_string(),
+                state: WordState::ComposingVi,
+            }
+        );
+        assert_eq!(
+            eng.process_char(' ', 120),
+            KeyAction::Commit {
+                text: "sưa ".to_string(),
+                switch_mode: None,
+                reason: CommitReason::Normal,
+            }
+        );
+
+        assert_eq!(
+            eng.try_recompose_word("trường", 's'),
+            Some(KeyAction::UpdateComposition {
+                text: "trướng".to_string(),
+                raw: "truowngfs".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        eng.reset();
+
+        assert_eq!(
+            eng.try_recompose_word("công", 'f'),
+            Some(KeyAction::UpdateComposition {
+                text: "cồng".to_string(),
+                raw: "coongf".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        eng.reset();
+
+        assert_eq!(
+            eng.try_recompose_word("đẹp", 's'),
+            Some(KeyAction::UpdateComposition {
+                text: "đép".to_string(),
+                raw: "ddepjs".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        eng.reset();
+
+        assert_eq!(
+            eng.try_recompose_word("sữa", 'z'),
+            Some(KeyAction::UpdateComposition {
+                text: "sưa".to_string(),
+                raw: "suwaxz".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        eng.reset();
+
+        assert_eq!(
+            eng.try_recompose_word("sua", 'w'),
+            Some(KeyAction::UpdateComposition {
+                text: "sưa".to_string(),
+                raw: "suaw".to_string(),
+                state: WordState::ComposingVi,
+            })
+        );
+        eng.reset();
+
+        // English words and non-modifier keys must never recompose
+        assert_eq!(eng.try_recompose_word("hello", 's'), None);
+        assert_eq!(eng.try_recompose_word("use", 's'), None);
+        assert_eq!(eng.try_recompose_word("sữa", 't'), None);
+    }
+}

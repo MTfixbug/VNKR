@@ -1,0 +1,6 @@
+[package]
+name = "viet-engine"
+version = "1.6.5"
+edition = "2021"
+
+[dependencies]
