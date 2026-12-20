@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
 
-use viet_config::{data_dir, AppConfig, InputMethod, ToggleHotkey};
+use viet_config::{data_dir, AppConfig, ConfigLang, InputMethod, ProofreadHotkey, ToggleHotkey};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -66,7 +66,7 @@ const CLR_SEG_TEXT: u32 = 0x0055_4133; // #334155
 const LOGICAL_W: i32 = 540;
 const CARD_W: i32 = 500;
 const COMPACT_H: i32 = 364;
-const EXPANDED_H: i32 = 744;
+const EXPANDED_H: i32 = 820;
 const FOOTER_COMPACT_Y: i32 = 314;
 
 const ID_LOGO: i32 = 100;
@@ -96,12 +96,20 @@ const ID_CHK_DIAG_LOG: i32 = 126;
 const ID_CHK_SHOW_UNDERLINE: i32 = 127;
 const ID_CHK_AUTO_UPDATE: i32 = 128;
 const ID_CHK_SMART_PREDICT: i32 = 129;
-const ID_LBL_MACROS: i32 = 130;
-const ID_EDIT_MACROS: i32 = 131;
-const ID_LBL_PER_APP: i32 = 132;
-const ID_LBL_PER_SITE: i32 = 133;
-const ID_EDIT_PER_APP: i32 = 134;
-const ID_EDIT_PER_SITE: i32 = 135;
+const ID_LBL_DEFAULT_MODE: i32 = 130;
+const ID_SEG_DEF_VI: i32 = 131;
+const ID_SEG_DEF_EN: i32 = 132;
+const ID_LBL_PROOFREAD: i32 = 133;
+const ID_SEG_PR_CTRLALTV: i32 = 134;
+const ID_SEG_PR_CTRLALTS: i32 = 135;
+const ID_SEG_PR_ALTSHIFTV: i32 = 136;
+const ID_SEG_PR_OFF: i32 = 137;
+const ID_LBL_MACROS: i32 = 140;
+const ID_EDIT_MACROS: i32 = 141;
+const ID_LBL_PER_APP: i32 = 142;
+const ID_LBL_PER_SITE: i32 = 143;
+const ID_EDIT_PER_APP: i32 = 144;
+const ID_EDIT_PER_SITE: i32 = 145;
 
 const ID_BTN_TOGGLE_ADV: i32 = 201;
 const ID_BTN_OPEN_DIR: i32 = 202;
@@ -130,6 +138,8 @@ static ANIM_STEP: AtomicI32 = AtomicI32::new(0);
 static HOVERED_BTN: AtomicI32 = AtomicI32::new(0);
 static SELECTED_HOTKEY: AtomicU8 = AtomicU8::new(0);
 static SELECTED_INPUT_METHOD: AtomicU8 = AtomicU8::new(0);
+static SELECTED_DEFAULT_MODE: AtomicU8 = AtomicU8::new(0);
+static SELECTED_PROOFREAD_HK: AtomicU8 = AtomicU8::new(0);
 
 #[inline]
 fn s(px: i32) -> i32 {
@@ -373,6 +383,18 @@ fn populate_controls(hwnd: HWND) {
         InputMethod::Vni => 1u8,
     };
     SELECTED_INPUT_METHOD.store(method_idx, Ordering::Relaxed);
+    let def_idx = match cfg.default_mode {
+        ConfigLang::Vi => 0u8,
+        ConfigLang::En => 1u8,
+    };
+    SELECTED_DEFAULT_MODE.store(def_idx, Ordering::Relaxed);
+    let pr_idx = match cfg.proofread_hotkey {
+        ProofreadHotkey::CtrlAltV => 0u8,
+        ProofreadHotkey::CtrlAltS => 1u8,
+        ProofreadHotkey::AltShiftV => 2u8,
+        ProofreadHotkey::Disabled => 3u8,
+    };
+    SELECTED_PROOFREAD_HK.store(pr_idx, Ordering::Relaxed);
 
     set_edit_text(hwnd, ID_EDIT_MACROS, &format_macros(&cfg.macros));
     set_edit_text(hwnd, ID_EDIT_PER_APP, &format_lang_map(&cfg.per_app));
@@ -403,6 +425,16 @@ fn save_from_controls(hwnd: HWND) {
     cfg.input_method = match SELECTED_INPUT_METHOD.load(Ordering::Relaxed) {
         1 => InputMethod::Vni,
         _ => InputMethod::Telex,
+    };
+    cfg.default_mode = match SELECTED_DEFAULT_MODE.load(Ordering::Relaxed) {
+        1 => ConfigLang::En,
+        _ => ConfigLang::Vi,
+    };
+    cfg.proofread_hotkey = match SELECTED_PROOFREAD_HK.load(Ordering::Relaxed) {
+        1 => ProofreadHotkey::CtrlAltS,
+        2 => ProofreadHotkey::AltShiftV,
+        3 => ProofreadHotkey::Disabled,
+        _ => ProofreadHotkey::CtrlAltV,
     };
 
     cfg.macros = parse_macros(&get_edit_text(hwnd, ID_EDIT_MACROS));
@@ -526,6 +558,30 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
     }
     if id == ID_SEG_VNI {
         draw_segment_button(dis, SELECTED_INPUT_METHOD.load(Ordering::Relaxed) == 1);
+        return;
+    }
+    if id == ID_SEG_DEF_VI {
+        draw_segment_button(dis, SELECTED_DEFAULT_MODE.load(Ordering::Relaxed) == 0);
+        return;
+    }
+    if id == ID_SEG_DEF_EN {
+        draw_segment_button(dis, SELECTED_DEFAULT_MODE.load(Ordering::Relaxed) == 1);
+        return;
+    }
+    if id == ID_SEG_PR_CTRLALTV {
+        draw_segment_button(dis, SELECTED_PROOFREAD_HK.load(Ordering::Relaxed) == 0);
+        return;
+    }
+    if id == ID_SEG_PR_CTRLALTS {
+        draw_segment_button(dis, SELECTED_PROOFREAD_HK.load(Ordering::Relaxed) == 1);
+        return;
+    }
+    if id == ID_SEG_PR_ALTSHIFTV {
+        draw_segment_button(dis, SELECTED_PROOFREAD_HK.load(Ordering::Relaxed) == 2);
+        return;
+    }
+    if id == ID_SEG_PR_OFF {
+        draw_segment_button(dis, SELECTED_PROOFREAD_HK.load(Ordering::Relaxed) == 3);
         return;
     }
 
@@ -694,7 +750,10 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sub,
                 "STATIC",
-                "Phiên bản 1.8.0 · Vietnam Keyboard Rust · make by Tấn Phúc",
+                &format!(
+                    "Phiên bản {} · Vietnam Keyboard Rust · make by Tấn Phúc",
+                    env!("CARGO_PKG_VERSION")
+                ),
                 WINDOW_EX_STYLE(0),
                 0,
                 [72, 39, 448, 18],
@@ -845,10 +904,60 @@ unsafe extern "system" fn settings_wnd_proc(
             create_ctrl(
                 ctx_sect,
                 "STATIC",
+                "MẶC ĐỊNH MỞ MỚI",
+                WINDOW_EX_STYLE(0),
+                0,
+                [36, 483, 136, 16],
+                ID_LBL_DEFAULT_MODE,
+            );
+            for (id, label, x) in [
+                (ID_SEG_DEF_VI, "Tiếng Việt (V)", 180),
+                (ID_SEG_DEF_EN, "English (E)", 342),
+            ] {
+                create_ctrl(
+                    ctx_body,
+                    "BUTTON",
+                    label,
+                    WINDOW_EX_STYLE(0),
+                    (BS_OWNERDRAW as u32) | WS_TABSTOP.0,
+                    [x, 477, 158, 26],
+                    id,
+                );
+            }
+
+            create_ctrl(
+                ctx_sect,
+                "STATIC",
+                "SOÁT LỖI BÔI ĐEN",
+                WINDOW_EX_STYLE(0),
+                0,
+                [36, 519, 136, 16],
+                ID_LBL_PROOFREAD,
+            );
+            for (id, label, x, w) in [
+                (ID_SEG_PR_CTRLALTV, "Ctrl+Alt+V", 180, 82),
+                (ID_SEG_PR_CTRLALTS, "Ctrl+Alt+S", 266, 82),
+                (ID_SEG_PR_ALTSHIFTV, "Alt+Shift+V", 352, 86),
+                (ID_SEG_PR_OFF, "Tắt", 442, 58),
+            ] {
+                create_ctrl(
+                    ctx_body,
+                    "BUTTON",
+                    label,
+                    WINDOW_EX_STYLE(0),
+                    (BS_OWNERDRAW as u32) | WS_TABSTOP.0,
+                    [x, 513, w, 26],
+                    id,
+                );
+            }
+
+            create_ctrl(
+                ctx_sect,
+                "STATIC",
                 "GÕ TẮT / MACRO (PHÍM = GIÁ TRỊ)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 479, 468, 16],
+                [36, 555, 468, 16],
                 ID_LBL_MACROS,
             );
             create_ctrl(
@@ -862,7 +971,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 498, 468, 66],
+                [36, 574, 468, 66],
                 ID_EDIT_MACROS,
             );
 
@@ -872,7 +981,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO APP (code.exe = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [36, 574, 228, 16],
+                [36, 650, 228, 16],
                 ID_LBL_PER_APP,
             );
             create_ctrl(
@@ -881,7 +990,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 "NHỚ THEO WEB (github.com = En)",
                 WINDOW_EX_STYLE(0),
                 0,
-                [276, 574, 228, 16],
+                [276, 650, 228, 16],
                 ID_LBL_PER_SITE,
             );
             create_ctrl(
@@ -895,7 +1004,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [36, 593, 228, 76],
+                [36, 669, 228, 76],
                 ID_EDIT_PER_APP,
             );
             create_ctrl(
@@ -909,7 +1018,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | WS_BORDER.0
                     | WS_VSCROLL.0
                     | WS_TABSTOP.0,
-                [276, 593, 228, 76],
+                [276, 669, 228, 76],
                 ID_EDIT_PER_SITE,
             );
 
@@ -989,7 +1098,17 @@ unsafe extern "system" fn settings_wnd_proc(
 
             // Advanced Card when expanded or animating open
             if IS_EXPANDED.load(Ordering::Relaxed) || ANIM_STEP.load(Ordering::Relaxed) > 0 {
-                draw_card(hdc, 20, 312, CARD_W, 370, 12);
+                draw_card(hdc, 20, 312, CARD_W, 446, 12);
+                let track_br = CreateSolidBrush(COLORREF(CLR_SEG_TRACK));
+                let track_pen = CreatePen(PS_SOLID, 1, COLORREF(CLR_SEG_TRACK));
+                let old_br = SelectObject(hdc, track_br);
+                let old_tpen = SelectObject(hdc, track_pen);
+                let _ = RoundRect(hdc, s(176), s(474), s(504), s(506), s(8), s(8));
+                let _ = RoundRect(hdc, s(176), s(510), s(504), s(542), s(8), s(8));
+                SelectObject(hdc, old_tpen);
+                SelectObject(hdc, old_br);
+                let _ = DeleteObject(track_pen);
+                let _ = DeleteObject(track_br);
             }
 
             let _ = EndPaint(hwnd, &ps);
@@ -1006,6 +1125,8 @@ unsafe extern "system" fn settings_wnd_proc(
                     | ID_LBL_INPUT_METHOD
                     | ID_LBL_HOTKEY
                     | ID_LBL_ADV
+                    | ID_LBL_DEFAULT_MODE
+                    | ID_LBL_PROOFREAD
                     | ID_LBL_MACROS
                     | ID_LBL_PER_APP
                     | ID_LBL_PER_SITE
@@ -1086,6 +1207,36 @@ unsafe extern "system" fn settings_wnd_proc(
                     };
                     SELECTED_HOTKEY.store(next_idx, Ordering::Relaxed);
                     for seg_id in [ID_SEG_CTRLSHIFT, ID_SEG_ALTZ, ID_SEG_ALTGRAVE] {
+                        let c = get_ctrl(hwnd, seg_id);
+                        if !c.0.is_null() {
+                            let _ = InvalidateRect(c, None, false);
+                        }
+                    }
+                }
+                ID_SEG_DEF_VI | ID_SEG_DEF_EN => {
+                    let next_idx = if id == ID_SEG_DEF_EN { 1u8 } else { 0u8 };
+                    SELECTED_DEFAULT_MODE.store(next_idx, Ordering::Relaxed);
+                    for seg_id in [ID_SEG_DEF_VI, ID_SEG_DEF_EN] {
+                        let c = get_ctrl(hwnd, seg_id);
+                        if !c.0.is_null() {
+                            let _ = InvalidateRect(c, None, false);
+                        }
+                    }
+                }
+                ID_SEG_PR_CTRLALTV | ID_SEG_PR_CTRLALTS | ID_SEG_PR_ALTSHIFTV | ID_SEG_PR_OFF => {
+                    let next_idx = match id {
+                        ID_SEG_PR_CTRLALTS => 1u8,
+                        ID_SEG_PR_ALTSHIFTV => 2u8,
+                        ID_SEG_PR_OFF => 3u8,
+                        _ => 0u8,
+                    };
+                    SELECTED_PROOFREAD_HK.store(next_idx, Ordering::Relaxed);
+                    for seg_id in [
+                        ID_SEG_PR_CTRLALTV,
+                        ID_SEG_PR_CTRLALTS,
+                        ID_SEG_PR_ALTSHIFTV,
+                        ID_SEG_PR_OFF,
+                    ] {
                         let c = get_ctrl(hwnd, seg_id);
                         if !c.0.is_null() {
                             let _ = InvalidateRect(c, None, false);
@@ -1183,7 +1334,7 @@ pub fn show_settings_window(icon: HICON) {
     let x = ((screen_w - init_w) / 2).max(40);
     let y = ((screen_h - EXPANDED_H) / 2).max(40);
 
-    let title_w = to_wide_nul("VNKR 1.8.0 — Cài đặt");
+    let title_w = to_wide_nul(&format!("VNKR {} — Cài đặt", env!("CARGO_PKG_VERSION")));
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED,

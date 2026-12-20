@@ -43,6 +43,24 @@ impl ConfigLang {
     }
 }
 
+/// Built-in Remote Desktop / VDI clients that must default to `En` so remote keystrokes stay unmodified.
+pub const REMOTE_DESKTOP_EXES: &[&str] = &[
+    "mstsc.exe",
+    "vmconnect.exe",
+    "vmware-remotemks.exe",
+    "anydesk.exe",
+    "teamviewer.exe",
+    "parsec.exe",
+    "vncviewer.exe",
+    "rdcman.exe",
+    "msrdc.exe",
+];
+
+pub fn is_remote_desktop_exe(exe_lower: &str) -> bool {
+    let name = exe_lower.trim().to_ascii_lowercase();
+    REMOTE_DESKTOP_EXES.iter().any(|&r| r == name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToggleHotkey {
     CtrlShift,
@@ -92,9 +110,40 @@ impl ToggleHotkey {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofreadHotkey {
+    CtrlAltV,
+    CtrlAltS,
+    AltShiftV,
+    Disabled,
+}
+
+impl ProofreadHotkey {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProofreadHotkey::CtrlAltV => "CtrlAltV",
+            ProofreadHotkey::CtrlAltS => "CtrlAltS",
+            ProofreadHotkey::AltShiftV => "AltShiftV",
+            ProofreadHotkey::Disabled => "Disabled",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let normalized = s.trim().replace('+', "").to_ascii_lowercase();
+        match normalized.as_str() {
+            "ctrlaltv" => Some(ProofreadHotkey::CtrlAltV),
+            "ctrlalts" => Some(ProofreadHotkey::CtrlAltS),
+            "altshiftv" => Some(ProofreadHotkey::AltShiftV),
+            "disabled" | "none" | "off" => Some(ProofreadHotkey::Disabled),
+            _ => None,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub enabled: bool,
+    pub default_mode: ConfigLang,
     pub input_method: InputMethod,
     pub auto_switch: bool,
     pub pause_auto_secs: u64,
@@ -110,9 +159,11 @@ pub struct AppConfig {
     pub show_underline: bool,
     pub auto_check_update: bool,
     pub smart_predict: bool,
+    pub proofread_hotkey: ProofreadHotkey,
     pub skipped_version: String,
     pub per_app: BTreeMap<String, ConfigLang>,
     pub per_site: BTreeMap<String, ConfigLang>,
+    pub per_title: BTreeMap<String, ConfigLang>,
     pub macros: BTreeMap<String, String>,
 }
 
@@ -120,6 +171,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            default_mode: ConfigLang::Vi,
             input_method: InputMethod::Telex,
             auto_switch: true,
             pause_auto_secs: 5,
@@ -135,9 +187,11 @@ impl Default for AppConfig {
             show_underline: false,
             auto_check_update: true,
             smart_predict: false,
+            proofread_hotkey: ProofreadHotkey::CtrlAltV,
             skipped_version: String::new(),
             per_app: BTreeMap::new(),
             per_site: BTreeMap::new(),
+            per_title: BTreeMap::new(),
             macros: BTreeMap::new(),
         }
     }
@@ -163,6 +217,116 @@ pub fn config_path() -> PathBuf {
 
 pub fn debug_log_path() -> PathBuf {
     data_dir().join("debug.log")
+}
+
+pub fn learned_whitelist_path() -> PathBuf {
+    data_dir().join("learned_whitelist.toml")
+}
+
+pub const MAX_LEARNED_WORDS: usize = 5_000;
+
+/// Zero-cloud adaptive whitelist persisted at `%LOCALAPPDATA%\VNKR\learned_whitelist.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LearnedWhitelist {
+    pub words: std::collections::BTreeSet<String>,
+}
+
+impl LearnedWhitelist {
+    pub fn from_toml(input: &str) -> Self {
+        let mut words = std::collections::BTreeSet::new();
+        for line in input.lines() {
+            let trimmed = strip_comment(line).trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("words") {
+                if let Some(arr) = rest.trim_start().strip_prefix('=') {
+                    let inner = arr.trim().trim_start_matches('[').trim_end_matches(']');
+                    for item in inner.split(',') {
+                        let w = item.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+                        if !w.is_empty() && w.len() <= 48 && w.bytes().all(|b| b.is_ascii_alphabetic()) {
+                            words.insert(w);
+                            if words.len() >= MAX_LEARNED_WORDS {
+                                return Self { words };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self { words }
+    }
+
+    pub fn to_toml(&self) -> String {
+        let mut out = String::from("# VNKR zero-cloud adaptive whitelist (auto-learned from double-Esc / 3x restore)\nwords = [\n");
+        for w in &self.words {
+            let _ = writeln!(out, "  {},", escape_toml_string(w));
+        }
+        out.push_str("]\n");
+        out
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        if content.len() > MAX_CONFIG_BYTES as usize {
+            return Self::default();
+        }
+        // Support both single-line and multi-line `words = [ ... ]`.
+        let collapsed = content.lines().map(strip_comment).collect::<Vec<_>>().join(" ");
+        Self::from_toml(&collapsed)
+    }
+
+    pub fn add_word_and_save(path: &Path, word: &str) -> io::Result<bool> {
+        let lower = word.trim().to_ascii_lowercase();
+        if lower.is_empty() || lower.len() > 48 || !lower.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Ok(false);
+        }
+        let mut wl = Self::load_from(path);
+        if wl.words.len() >= MAX_LEARNED_WORDS || !wl.words.insert(lower) {
+            return Ok(false);
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+        write_temp_file(&tmp, &wl.to_toml())?;
+        if let Err(err) = fs::rename(&tmp, path) {
+            let recovered = fs::remove_file(path).is_ok() && fs::rename(&tmp, path).is_ok();
+            if !recovered {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub struct LearnedWhitelistWatcher {
+    path: PathBuf,
+    last_modified: Option<SystemTime>,
+}
+
+impl LearnedWhitelistWatcher {
+    pub fn new(path: PathBuf) -> Self {
+        let last_modified = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        Self {
+            path,
+            last_modified,
+        }
+    }
+
+    pub fn reload_if_changed(&mut self) -> Option<LearnedWhitelist> {
+        let modified = fs::metadata(&self.path)
+            .and_then(|meta| meta.modified())
+            .ok()?;
+        if self.last_modified == Some(modified) {
+            return None;
+        }
+        self.last_modified = Some(modified);
+        Some(LearnedWhitelist::load_from(&self.path))
+    }
 }
 fn escape_toml_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -293,6 +457,7 @@ enum Section {
     Root,
     PerApp,
     PerSite,
+    PerTitle,
     Macros,
     Unknown,
 }
@@ -352,6 +517,7 @@ fn parse_section_header(line: &str) -> Option<Section> {
     Some(match name.as_str() {
         "per_app" => Section::PerApp,
         "per_site" => Section::PerSite,
+        "per_title" => Section::PerTitle,
         "macros" => Section::Macros,
         _ => Section::Unknown,
     })
@@ -386,6 +552,11 @@ fn input_method_from(value: Value) -> Option<InputMethod> {
 fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
     match key {
         "enabled" => set_bool(&mut cfg.enabled, value),
+        "default_mode" => {
+            if let Some(lang) = lang_from(value) {
+                cfg.default_mode = lang;
+            }
+        }
         "input_method" => {
             if let Some(method) = input_method_from(value) {
                 cfg.input_method = method;
@@ -403,6 +574,13 @@ fn apply_root(cfg: &mut AppConfig, key: &str, value: Value) {
         "show_underline" => set_bool(&mut cfg.show_underline, value),
         "auto_check_update" => set_bool(&mut cfg.auto_check_update, value),
         "smart_predict" => set_bool(&mut cfg.smart_predict, value),
+        "proofread_hotkey" => {
+            if let Value::Str(s) = value {
+                if let Some(hk) = ProofreadHotkey::parse(&s) {
+                    cfg.proofread_hotkey = hk;
+                }
+            }
+        }
         "skipped_version" => {
             if let Value::Str(s) = value {
                 cfg.skipped_version = s.trim().to_string();
@@ -448,6 +626,11 @@ impl AppConfig {
         let _ = writeln!(out, "enabled = {}", self.enabled);
         let _ = writeln!(
             out,
+            "default_mode = {}",
+            escape_toml_string(self.default_mode.as_str())
+        );
+        let _ = writeln!(
+            out,
             "input_method = {}",
             escape_toml_string(self.input_method.as_str())
         );
@@ -471,6 +654,11 @@ impl AppConfig {
         let _ = writeln!(out, "smart_predict = {}", self.smart_predict);
         let _ = writeln!(
             out,
+            "proofread_hotkey = {}",
+            escape_toml_string(self.proofread_hotkey.as_str())
+        );
+        let _ = writeln!(
+            out,
             "skipped_version = {}",
             escape_toml_string(&self.skipped_version)
         );
@@ -487,6 +675,16 @@ impl AppConfig {
 
         out.push_str("\n[per_site]\n");
         for (key, lang) in &self.per_site {
+            let _ = writeln!(
+                out,
+                "{} = {}",
+                escape_toml_string(key),
+                escape_toml_string(lang.as_str())
+            );
+        }
+
+        out.push_str("\n[per_title]\n");
+        for (key, lang) in &self.per_title {
             let _ = writeln!(
                 out,
                 "{} = {}",
@@ -533,6 +731,11 @@ impl AppConfig {
                 Section::PerSite => {
                     if let Some(lang) = lang_from(value) {
                         cfg.per_site.insert(key, lang);
+                    }
+                }
+                Section::PerTitle => {
+                    if let Some(lang) = lang_from(value) {
+                        cfg.per_title.insert(key, lang);
                     }
                 }
                 Section::Macros => {
@@ -614,12 +817,41 @@ impl AppConfig {
     }
 
     pub fn resolve_mode_for(&self, app_exe: &str, site_host: Option<&str>) -> Option<ConfigLang> {
+        self.resolve_mode_with_title(app_exe, site_host, None)
+    }
+
+    /// Resolve preferred language mode with precedence:
+    /// `[per_site]` > `[per_title]` (case-insensitive substring) > `[per_app]` > built-in Remote Desktop guard.
+    pub fn resolve_mode_with_title(
+        &self,
+        app_exe: &str,
+        site_host: Option<&str>,
+        window_title: Option<&str>,
+    ) -> Option<ConfigLang> {
         if let Some(host) = site_host {
             if let Some(lang) = lookup_ci(&self.per_site, host) {
                 return Some(lang);
             }
         }
-        lookup_ci(&self.per_app, app_exe)
+        if let Some(title) = window_title {
+            let title_lower = title.to_lowercase();
+            if !title_lower.is_empty() {
+                if let Some((_, lang)) = self
+                    .per_title
+                    .iter()
+                    .find(|(k, _)| !k.trim().is_empty() && title_lower.contains(&k.trim().to_lowercase()))
+                {
+                    return Some(*lang);
+                }
+            }
+        }
+        if let Some(lang) = lookup_ci(&self.per_app, app_exe) {
+            return Some(lang);
+        }
+        if is_remote_desktop_exe(app_exe) {
+            return Some(ConfigLang::En);
+        }
+        None
     }
 }
 pub struct ConfigWatcher {
@@ -787,6 +1019,85 @@ mod tests {
         assert!(toml.contains("show_underline = true"));
         let parsed = AppConfig::from_toml(&toml);
         assert!(parsed.show_underline);
+    }
+
+    #[test]
+    fn default_mode_defaults_to_vi_and_round_trips() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.default_mode, ConfigLang::Vi);
+        let toml = cfg.to_toml();
+        assert!(toml.contains("default_mode = \"Vi\""));
+        assert_eq!(AppConfig::from_toml(&toml).default_mode, ConfigLang::Vi);
+        assert_eq!(
+            AppConfig::from_toml("default_mode = \"En\"").default_mode,
+            ConfigLang::En
+        );
+        assert_eq!(AppConfig::from_toml("enabled = true").default_mode, ConfigLang::Vi);
+    }
+
+    #[test]
+    fn proofread_hotkey_and_learned_whitelist_round_trip() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.proofread_hotkey, ProofreadHotkey::CtrlAltV);
+        cfg.proofread_hotkey = ProofreadHotkey::AltShiftV;
+        assert_eq!(
+            AppConfig::from_toml(&cfg.to_toml()).proofread_hotkey,
+            ProofreadHotkey::AltShiftV
+        );
+
+        let dir = TempDir::new("whitelist");
+        let path = dir.path().join("learned_whitelist.toml");
+        assert!(LearnedWhitelist::add_word_and_save(&path, "MyTerm").expect("save 1"));
+        assert!(!LearnedWhitelist::add_word_and_save(&path, "myterm").expect("dedup"));
+        assert!(LearnedWhitelist::add_word_and_save(&path, "vnkr").expect("save 2"));
+        let loaded = LearnedWhitelist::load_from(&path);
+        assert!(loaded.words.contains("myterm"));
+        assert!(loaded.words.contains("vnkr"));
+    }
+
+    #[test]
+    fn per_title_and_remote_desktop_precedence() {
+        let mut cfg = AppConfig::default();
+        cfg.per_app.insert("chrome.exe".to_string(), ConfigLang::Vi);
+        cfg.per_title
+            .insert("SSH Console".to_string(), ConfigLang::En);
+        cfg.per_site.insert("docs.rs".to_string(), ConfigLang::Vi);
+
+        // per_site overrides per_title
+        assert_eq!(
+            cfg.resolve_mode_with_title("chrome.exe", Some("docs.rs"), Some("SSH Console - Chrome")),
+            Some(ConfigLang::Vi)
+        );
+        // per_title overrides per_app
+        assert_eq!(
+            cfg.resolve_mode_with_title("chrome.exe", None, Some("Prod SSH Console - Chrome")),
+            Some(ConfigLang::En)
+        );
+        // per_app used when no site/title match
+        assert_eq!(
+            cfg.resolve_mode_with_title("chrome.exe", None, Some("Tin tức - Chrome")),
+            Some(ConfigLang::Vi)
+        );
+        // Remote desktop defaults to En
+        assert_eq!(
+            cfg.resolve_mode_with_title("mstsc.exe", None, Some("Server 01")),
+            Some(ConfigLang::En)
+        );
+        assert_eq!(
+            cfg.resolve_mode_with_title("AnyDesk.exe", None, None),
+            Some(ConfigLang::En)
+        );
+        // Regular unknown app returns None (caller uses cfg.default_mode = Vi)
+        assert_eq!(
+            cfg.resolve_mode_with_title("notepad.exe", None, Some("Untitled")),
+            None
+        );
+
+        let parsed = AppConfig::from_toml(&cfg.to_toml());
+        assert_eq!(
+            parsed.per_title.get("SSH Console").copied(),
+            Some(ConfigLang::En)
+        );
     }
 
     #[test]

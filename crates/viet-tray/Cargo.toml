@@ -1,10 +1,11 @@
 [package]
 name = "viet-tray"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2021"
 
 [dependencies]
 viet-config = { path = "../viet-config" }
+viet-engine = { path = "../viet-engine" }
 windows-core = "0.58"
 
 [dependencies.windows]
@@ -14,7 +15,9 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Controls",

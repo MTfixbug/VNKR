@@ -3,7 +3,9 @@
 //! Pure Win32 System Tray companion for VNKR (`vnkr-tray.exe`).
 
 mod autostart;
+mod diff_popup;
 mod format;
+mod proofread_runner;
 mod settings_ui;
 mod updater;
 
@@ -49,6 +51,8 @@ const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_APP_MODE_CHANGED: u32 = WM_APP + 101;
 const WM_APP_UPDATE_RESULT: u32 = WM_APP + 102;
 const WM_APP_UPDATE_ERR: u32 = WM_APP + 103;
+const WM_APP_RUN_PROOFREAD: u32 = WM_APP + 104;
+const WM_APP_PROOFREAD_TOAST: u32 = WM_APP + 105;
 
 const ID_MENU_SETTINGS: usize = 2001;
 const ID_MENU_OPEN_DIR: usize = 2002;
@@ -274,13 +278,21 @@ fn update_tray_icon(hwnd: HWND, action: windows::Win32::UI::Shell::NOTIFY_ICON_M
         hIcon: icon,
         ..Default::default()
     };
+    let tip_buf: String;
     let tip = if mode_vi {
         match AppConfig::load_or_create_default().input_method {
-            InputMethod::Vni => "VNKR 1.8.0 — Tiếng Việt (VNI)",
-            InputMethod::Telex => "VNKR 1.8.0 — Tiếng Việt (Telex)",
+            InputMethod::Vni => {
+                tip_buf = format!("VNKR {} — Tiếng Việt (VNI)", env!("CARGO_PKG_VERSION"));
+                tip_buf.as_str()
+            }
+            InputMethod::Telex => {
+                tip_buf = format!("VNKR {} — Tiếng Việt (Telex)", env!("CARGO_PKG_VERSION"));
+                tip_buf.as_str()
+            }
         }
     } else {
-        "VNKR 1.8.0 — English"
+        tip_buf = format!("VNKR {} — English", env!("CARGO_PKG_VERSION"));
+        tip_buf.as_str()
     };
     copy_wide_slice(&mut nid.szTip, tip);
     unsafe {
@@ -593,6 +605,20 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_RUN_PROOFREAD => {
+            proofread_runner::spawn_proofread_job(hwnd.0 as isize);
+            LRESULT(0)
+        }
+        WM_APP_PROOFREAD_TOAST => {
+            let count = wparam.0;
+            let kind = lparam.0;
+            if kind == 2 {
+                diff_popup::show_toast("VNKR: Văn bản đã chuẩn chính tả");
+            } else {
+                diff_popup::show_toast(&format!("VNKR: Đã sửa {count} lỗi chính tả"));
+            }
+            LRESULT(0)
+        }
         WM_APP_UPDATE_ERR => {
             let err = LAST_UPDATE_ERROR
                 .lock()
@@ -718,8 +744,10 @@ fn main() {
         MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         unsafe {
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_MODE_CHANGED, MSGFLT_ALLOW, None);
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_RUN_PROOFREAD, MSGFLT_ALLOW, None);
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_PROOFREAD_TOAST, MSGFLT_ALLOW, None);
         }
-        update_tray_icon(hwnd, NIM_ADD, cfg.enabled);
+        update_tray_icon(hwnd, NIM_ADD, cfg.enabled && cfg.default_mode == viet_config::ConfigLang::Vi);
         if cfg.auto_check_update {
             unsafe {
                 let _ = SetTimer(hwnd, TIMER_UPDATE_INITIAL, UPDATE_INITIAL_DELAY_MS, None);

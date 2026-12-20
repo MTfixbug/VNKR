@@ -42,6 +42,22 @@ pub fn repair_fast_typo_with_method(
         return None;
     }
 
+    // Fast QWERTY final-key slips where `onh` / `enh` / `ungz` / `uowid` are phonologically impossible.
+    if input_method == InputMethod::Telex {
+        if raw_lower == "tronh" {
+            return Some(apply_case_pattern(raw, "trong"));
+        }
+        if raw_lower == "cungz" {
+            return Some(apply_case_pattern(raw, "cũng"));
+        }
+        if raw_lower == "nguowid" || raw_lower == "nguoowid" {
+            return Some(apply_case_pattern(raw, "người"));
+        }
+        if raw_lower == "leenj" {
+            return Some(apply_case_pattern(raw, "lệnh"));
+        }
+    }
+
     let bytes = raw.as_bytes();
     let len = bytes.len();
     let has_diacritic = has_vietnamese_diacritic(composed);

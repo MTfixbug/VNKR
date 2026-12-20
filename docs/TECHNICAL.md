@@ -1,4 +1,4 @@
-# Tài liệu Kỹ thuật VNKR (`1.8.0`)
+# Tài liệu Kỹ thuật VNKR (`1.9.0`)
 
 Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
 
@@ -37,11 +37,16 @@ VNKR/
     ├── viet-engine/                   # [Pure Rust, #![forbid(unsafe_code)]] Lõi xử lý Telex & ngôn ngữ
     │   ├── Cargo.toml
     │   ├── src/
-    │   │   ├── lib.rs                 # TelexEngine state machine, macro, auto-switch, try_recompose_word
-    │   │   ├── telex.rs               # Biến đổi Telex, TelexOptions, reconstruct_telex_from_unicode
+    │   │   ├── lib.rs                 # TelexEngine state machine, macro, auto-switch, try_recompose_word, lookback, retroactive 2-word fixes
+    │   │   ├── fst_dict.rs            # Sorted Front-Coded Block Dictionary (5,069 từ Anh/IT, 26 KB, <0.01 ms, zero unsafe/heap)
+    │   │   ├── en_dict_data.bin       # Dữ liệu từ điển nén nhúng qua include_bytes! (sinh từ scripts/build_en_fst.py)
+    │   │   ├── bigram.rs              # Bilingual Bigram Disambiguator (KeepEnglish / ForceVietnamese + sửa ngược)
+    │   │   ├── proofread.rs           # Selection Proofread 6 tầng: Immutable Span Masking Tokenizer + khôi phục Telex + cặp 2 từ
+    │   │   ├── cf_html.rs             # Pure-Rust CF_HTML text-node rewriter, tính lại byte offset UTF-8 chuẩn Windows
+    │   │   ├── telex.rs               # Biến đổi Telex/VNI, TelexOptions, reconstruct_telex_from_unicode
     │   │   ├── phonology.rs           # Phân tích âm tiết tiếng Việt, tone index, kiểm tra hợp lệ & Teencode
-    │   │   ├── typo.rs                # Sửa lỗi gõ nhanh Mức 2 (repair_fast_typo)
-    │   │   ├── predict.rs             # Dự đoán & sửa lỗi theo ngữ cảnh VN/EN (Damerau-Levenshtein + Bigram, opt-in)
+    │   │   ├── typo.rs                # Sửa lỗi gõ nhanh Mức 2 (repair_fast_typo + QWERTY slip repairs)
+    │   │   ├── predict.rs             # Dự đoán & sửa lỗi theo ngữ cảnh VN/EN (Safety Invariants 1 & 2, opt-in)
     │   │   └── shield.rs              # IT/Code Shield & từ điển nhận diện tiếng Anh
     │   └── tests/
     │       ├── bench_15_criteria.rs   # Benchmark hiệu năng thực tế & độ chính xác lõi
@@ -50,7 +55,10 @@ VNKR/
     │       ├── heavy_qa.rs            # Test Backspace, Teencode, IT Shield, fuzz 50k phím
     │       ├── v1_5_1_torture.rs      # Test chữ hoa, từ nối gạch ngang, lặp phụ âm tiếng Anh
     │       ├── v1_5_regressions.rs    # Test hàng phím số QWERTY, as -> á, free-order Telex
-    │       └── v1_7_smart_predict.rs  # Test đoán từ ngữ cảnh VN/EN và giữ nguyên cặp hợp lệ
+    │   │   ├── v1_7_smart_predict.rs  # Test đoán từ ngữ cảnh VN/EN và giữ nguyên cặp hợp lệ
+    │   │   ├── v1_8_vni_and_predict.rs # Test VNI, ia-swap, checked-coda
+    │   │   ├── v1_9_master_suite.rs   # Test Mốc 1.4: overlap EN/IT, teencode, QWERTY typos, 2-word context, syntax/passwords
+    │   │   └── v1_9_adversarial.rs    # Test đối kháng Mốc 3.6: CF_HTML UTF-8, nested code/pre, masking, learned whitelist
     ├── viet-config/                   # [Pure std] Quản lý cấu hình & log chẩn đoán
     │   ├── Cargo.toml
     │   └── src/
@@ -72,9 +80,11 @@ VNKR/
     │   ├── build.rs                   # Biên dịch resource (.rc + manifest PerMonitorV2) qua windres
     │   ├── viet-tray.rc / .manifest
     │   └── src/
-    │       ├── main.rs                # System Tray icon V/E, menu, thông báo cập nhật, Named Mutex, ConfigReload Event
+    │       ├── main.rs                # System Tray icon V/E, menu, thông báo cập nhật, Named Mutex, ConfigReload Event, WM_APP_RUN_PROOFREAD
+    │       ├── proofread_runner.rs    # Safe Clipboard Fallback 6 tầng (IS_PROOFREADING, wait modifiers 300ms, RAII snapshot, CF_HTML)
+    │       ├── diff_popup.rs          # Native Win32 Toast (non-activating) & Diff Popup cho CF_HTML phức tạp
     │       ├── updater.rs             # Kiểm tra GitHub Releases API & tải bộ cài HTTPS qua WinHTTP
-    │       ├── settings_ui.rs         # Cửa sổ Cài đặt Win32 thuần (Thu gọn / Mở rộng, Owner-Draw)
+    │       ├── settings_ui.rs         # Cửa sổ Cài đặt Win32 thuần (Thu gọn / Mở rộng, Default Mode, Proofread Hotkey)
     │       ├── autostart.rs           # Đồng bộ khóa HKCU\...\Run\VNKR
     │       └── format.rs              # Parse/format multiline Macros, Per-App, Per-Site
     └── viet-setup/                    # [Win32 GUI/CLI EXE] Bộ cài & gỡ cài đặt đơn tệp (UAC)
@@ -110,14 +120,17 @@ VNKR/
   - `VietTextService`: `ITfTextInputProcessor`, `ITfTextInputProcessorEx`, `ITfKeyEventSink`, `ITfCompositionSink`, `ITfThreadMgrEventSink`, `ITfDisplayAttributeProvider`.
   - `VnkrLangBarButton`: `ITfLangBarItem`, `ITfLangBarItemButton`, `ITfSource`.
   - `VnkrDisplayAttributeInfo` / `VnkrEnumDisplayAttributeInfo`: `ITfDisplayAttributeInfo`, `IEnumTfDisplayAttributeInfo`.
-- **7 lớp `ITfEditSession` ([crates/viet-tsf/src/edit.rs](../crates/viet-tsf/src/edit.rs)):**
+- **10 lớp `ITfEditSession` ([crates/viet-tsf/src/edit.rs](../crates/viet-tsf/src/edit.rs)):**
   1. `UpdateCompositionSession`: tạo hoặc cập nhật chuỗi đang ghép, gắn `GUID_DISPLAY_ATTR_VNKR` (`TF_LS_NONE` khi `show_underline = false`) và đặt caret cuối từ.
   2. `CommitCompositionSession`: kiểm tra text hiện có (tối đa 64 UTF-16 units), chỉ ghi đè khi khác và gọi `EndComposition`.
   3. `EndCompositionSession`: kết thúc composition hiện tại mà giữ nguyên selection.
-  4. `UndoLastSession`: hoàn nguyên về từ gốc ngay sau khi tự chuyển hoặc sai chính tả.
+  4. `UndoLastSession`: hoàn nguyên về từ gốc hoặc thực hiện sửa ngược 2 từ nguyên tử (`đặt biết ` → `đặc biệt `, `bú ram ` → `bus ram `).
   5. `PeekWordBeforeCaretSession`: đọc lùi tối đa 16 UTF-16 units trước con trỏ để phục vụ sửa dấu từ đã chốt.
-  6. `RecomposeBeforeCaretSession`: thay thế từ đã chốt ngay trước con trỏ bằng composition mới.
+  6. `RecomposeBeforeCaretSession`: thay thế từ đã chốt ngay trước con trỏ bằng composition mới (kể cả sau click chuột nếu từ đã có dấu tiếng Việt).
   7. `HasNonEmptySelectionSession`: truy vấn `!range.IsEmpty(ec)` qua `TF_ES_SYNC | TF_ES_READ`.
+  8. `PeekContextBeforeCaretSession`: đọc lùi tối đa 48 UTF-16 units trước con trỏ lấy 1–2 từ ngữ cảnh cho TSF Lookback (`fix for`, `check docs`, `gửi mail`).
+  9. `GetSelectedTextSession`: đọc trực tiếp vùng chọn TSF cho nhánh 1 Selection Proofread (không đụng clipboard).
+  10. `ReplaceSelectedTextSession`: ghi đè trực tiếp kết quả đã sửa lên `ITfRange` của vùng chọn.
 
 ---
 

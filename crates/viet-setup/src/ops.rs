@@ -26,9 +26,38 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOS
 include!(concat!(env!("OUT_DIR"), "/payloads.rs"));
 
 pub const APP_NAME: &str = "VNKR";
-pub const APP_VERSION: &str = "1.8.0";
+pub const APP_VERSION: &str = "1.9.0";
 pub const CLSID_STR: &str = "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}";
+pub const PROFILE_GUID_STR: &str = "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}";
 const LEGACY_CLSID_STR: &str = "{9B4F2C1A-7E83-4D59-A6C1-3F2B8D90E101}";
+const ILOT_UNINSTALL: u32 = 0x0000_0001;
+const KEYBOARD_SUBSTITUTES_SUBKEY: &str = r"Keyboard Layout\Substitutes";
+
+#[link(name = "input")]
+extern "system" {
+    fn InstallLayoutOrTip(psz: *const u16, dw_flags: u32) -> i32;
+}
+
+fn ensure_vnkr_tip_installed() {
+    // 1. Uninstall bare legacy Vietnamese layout 042A:0000042A so password fields never get number-row diacritics.
+    let legacy_vi_w = to_wide_nul("042A:0000042A");
+    // 2. Bind HKCU\Keyboard Layout\Substitutes "0000042a" -> "00000409" (US QWERTY).
+    let _ = reg_set_sz(HKEY_CURRENT_USER, KEYBOARD_SUBSTITUTES_SUBKEY, Some("0000042a"), "00000409");
+    let _ = reg_set_sz(HKEY_CURRENT_USER, KEYBOARD_SUBSTITUTES_SUBKEY, Some("0000042A"), "00000409");
+    // 3. Install & enable VNKR TSF TIP in the current user's language profile.
+    let tip_w = to_wide_nul(&format!("042A:{CLSID_STR}{PROFILE_GUID_STR}"));
+    unsafe {
+        let _ = InstallLayoutOrTip(legacy_vi_w.as_ptr(), ILOT_UNINSTALL);
+        let _ = InstallLayoutOrTip(tip_w.as_ptr(), 0);
+    }
+}
+
+fn uninstall_vnkr_tip() {
+    let tip_w = to_wide_nul(&format!("042A:{CLSID_STR}{PROFILE_GUID_STR}"));
+    unsafe {
+        let _ = InstallLayoutOrTip(tip_w.as_ptr(), ILOT_UNINSTALL);
+    }
+}
 
 pub fn tsf_dll_filename() -> String {
     format!("vnkr_tsf_{}.dll", APP_VERSION.replace('.', "_"))
@@ -554,6 +583,13 @@ pub fn install(stop_conflicts: bool, launch_after: bool) -> Result<String, Strin
         ));
     }
 
+    // Ensure US QWERTY substitute layout (00000409) & enable VNKR TIP profile for current user.
+    ensure_vnkr_tip_installed();
+    let tip_profile_key = format!(
+        r"SOFTWARE\Microsoft\CTF\TIP\{CLSID_STR}\LanguageProfile\0x0000042a\{PROFILE_GUID_STR}"
+    );
+    let _ = reg_set_dword(HKEY_LOCAL_MACHINE, &tip_profile_key, "SubstituteLayout", 0x0000_0409);
+
     // Add/Remove Programs metadata (Settings -> Apps).
     reg_set_sz(HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY, Some("DisplayName"), APP_NAME)?;
     reg_set_sz(
@@ -644,6 +680,7 @@ pub fn uninstall() -> Result<String, String> {
     }
 
     reg_delete_value(HKEY_CURRENT_USER, RUN_REG_SUBKEY, APP_NAME);
+    uninstall_vnkr_tip();
     reg_delete_tree(
         HKEY_LOCAL_MACHINE,
         &format!(r"SOFTWARE\Classes\CLSID\{CLSID_STR}"),
@@ -727,6 +764,6 @@ mod tests {
 
     #[test]
     fn tsf_dll_filename_matches_version() {
-        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_8_0.dll");
+        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_9_0.dll");
     }
 }

@@ -1,7 +1,8 @@
 //! Opt-in context-aware bigram prediction and Damerau-Levenshtein typo repair (Vietnamese + English/Tech).
 
+use crate::fst_dict::is_fst_english_word;
 use crate::phonology::{compose_vowel, decompose_vowel, Tone};
-use crate::shield::is_en_mode_protected_word;
+use crate::shield::{is_en_mode_protected_word, is_it_keyword, is_known_english_word};
 
 const VI_BIGRAMS: &[(&str, &str)] = &[
     // Khóa / Bảo mật / Hệ thống
@@ -419,7 +420,43 @@ const VI_NONWORD_TYPOS: &[(&str, &str)] = &[
     ("tôy", "tôi"),
     ("ngườy", "người"),
     ("mườy", "mười"),
+    ("bôk", "bộ"),
+    ("tronh", "trong"),
+    ("lênj", "lệnh"),
+    ("lện", "lệnh"),
+    ("cungz", "cũng"),
+    ("ngươid", "người"),
 ];
+
+/// High-confidence 2-word Vietnamese contextual replacements:
+/// `(wrong_prev, wrong_cur, fixed_prev, fixed_cur)`.
+/// Both forward (Word-2) and retroactive (Word-1) corrections are supported.
+pub const VI_TWO_WORD_CONTEXT_FIXES: &[(&str, &str, &str, &str)] = &[
+    ("so", "sáng", "so", "sánh"),
+    ("đặt", "biết", "đặc", "biệt"),
+    ("đặt", "biệt", "đặc", "biệt"),
+    ("bửa", "nay", "bữa", "nay"),
+    ("chia", "sẽ", "chia", "sẻ"),
+    ("phát", "triễn", "phát", "triển"),
+    ("sữa", "lỗi", "sửa", "lỗi"),
+    ("sữa", "chữa", "sửa", "chữa"),
+    ("chỉnh", "sữa", "chỉnh", "sửa"),
+    ("điểm", "yêu", "điểm", "yếu"),
+    ("chìa", "hóa", "chìa", "khóa"),
+    ("cập", "nhập", "cập", "nhật"),
+    ("suy", "nghỉ", "suy", "nghĩ"),
+    ("giử", "gìn", "giữ", "gìn"),
+];
+
+/// Short Vietnamese chat/teencode abbreviations that must never be altered by typo/missing-letter predictors.
+const PROTECTED_CHAT_ABBREVS: &[&str] = &[
+    "bh", "dc", "kh", "ko", "mk", "ok", "oke", "sp", "tks", "vd", "đc",
+];
+
+#[inline]
+pub fn is_protected_chat_abbrev(word_lower: &str) -> bool {
+    PROTECTED_CHAT_ABBREVS.binary_search(&word_lower).is_ok()
+}
 
 const VI_FREQ_SYLLABLES: &[&str] = &[
     "không",
@@ -1087,6 +1124,21 @@ fn pick_best_candidate<'a>(source_norm: &str, matches: &[&'a str]) -> Option<&'a
     }
 }
 
+fn is_vi_insert_or_sub_distance_1(cur_norm: &str, target_norm: &str) -> bool {
+    let va: Vec<char> = cur_norm.chars().collect();
+    let vb: Vec<char> = target_norm.chars().collect();
+    // Safety Invariant 1: NEVER delete characters from user input inside missing-letter prediction!
+    if va.len() > vb.len() {
+        return false;
+    }
+    if damerau_levenshtein_is_1(cur_norm, target_norm) {
+        return true;
+    }
+    let (t1, b1) = split_tone_and_toneless(cur_norm);
+    let (t2, b2) = split_tone_and_toneless(target_norm);
+    t1 == t2 && b1.chars().count() <= b2.chars().count() && damerau_levenshtein_is_1(&b1, &b2)
+}
+
 pub fn predict_vi_context_word(
     prev_word: Option<&str>,
     word: &str,
@@ -1100,6 +1152,25 @@ pub fn predict_vi_context_word(
 
     let prev_norm = canonical_vi_lookup(prev);
     let cur_norm = canonical_vi_lookup(word);
+
+    // Explicit high-confidence 2-word forward fixes (`so sáng` -> `so sánh`, `chia sẽ` -> `chia sẻ`, ...).
+    if let Some(&(_, _, _, fixed_cur)) = VI_TWO_WORD_CONTEXT_FIXES
+        .iter()
+        .find(|&&(p, c, fp, fc)| p == prev_norm && c == cur_norm && p == fp && c != fc)
+    {
+        let aligned = adjust_orthography(fixed_cur, modern_orthography);
+        return Some(apply_case_pattern(word, &aligned));
+    }
+
+    // Safety Invariant 1: never alter known English / IT words or chat abbreviations.
+    let cur_ascii = word.to_ascii_lowercase();
+    if is_known_english_word(&cur_ascii)
+        || is_it_keyword(&cur_ascii)
+        || is_fst_english_word(&cur_ascii)
+        || is_protected_chat_abbrev(&cur_norm)
+    {
+        return None;
+    }
 
     if VI_BIGRAMS
         .iter()
@@ -1121,18 +1192,45 @@ pub fn predict_vi_context_word(
     Some(apply_case_pattern(word, &aligned))
 }
 
+/// Checks whether `(prev_word, cur_word)` matches a high-confidence 2-word pair where `prev_word`
+/// (and optionally `cur_word`) must be corrected retroactively (e.g. `đặt biết` -> `đặc biệt`,
+/// `bửa nay` -> `bữa nay`, `sữa lỗi` -> `sửa lỗi`).
+pub fn predict_vi_context_pair(
+    prev_word: &str,
+    cur_word: &str,
+    modern_orthography: bool,
+) -> Option<(String, String)> {
+    let prev_norm = canonical_vi_lookup(prev_word);
+    let cur_norm = canonical_vi_lookup(cur_word);
+    let &(_, _, fixed_prev, fixed_cur) = VI_TWO_WORD_CONTEXT_FIXES
+        .iter()
+        .find(|&&(p, c, fp, _)| p == prev_norm && c == cur_norm && p != fp)?;
+    let fp = apply_case_pattern(prev_word, &adjust_orthography(fixed_prev, modern_orthography));
+    let fc = apply_case_pattern(cur_word, &adjust_orthography(fixed_cur, modern_orthography));
+    Some((fp, fc))
+}
+
 pub fn predict_vi_missing_letter(word: &str, modern_orthography: bool) -> Option<String> {
     if word.chars().count() < 3 || word.chars().any(|c| !c.is_alphabetic()) {
         return None;
     }
+    let cur_ascii = word.to_ascii_lowercase();
+    // Safety Invariant 1: NEVER delete or mutate known English/IT dictionary words or chat abbreviations.
+    if is_known_english_word(&cur_ascii)
+        || is_it_keyword(&cur_ascii)
+        || is_en_mode_protected_word(&cur_ascii)
+        || is_fst_english_word(&cur_ascii)
+    {
+        return None;
+    }
     let cur_norm = canonical_vi_lookup(word);
-    if VI_FREQ_SYLLABLES.contains(&cur_norm.as_str()) {
+    if is_protected_chat_abbrev(&cur_norm) || VI_FREQ_SYLLABLES.contains(&cur_norm.as_str()) {
         return None;
     }
 
     let mut matches: Vec<&str> = Vec::new();
     for &target in VI_FREQ_SYLLABLES {
-        if is_vi_edit_distance_1(&cur_norm, target) && !matches.contains(&target) {
+        if is_vi_insert_or_sub_distance_1(&cur_norm, target) && !matches.contains(&target) {
             matches.push(target);
         }
     }
@@ -1146,7 +1244,17 @@ pub fn predict_vi_nonword_typo(word: &str, modern_orthography: bool) -> Option<S
     if word.is_empty() || word.chars().any(|c| !c.is_alphabetic()) {
         return None;
     }
+    let cur_ascii = word.to_ascii_lowercase();
+    if is_known_english_word(&cur_ascii)
+        || is_it_keyword(&cur_ascii)
+        || is_fst_english_word(&cur_ascii)
+    {
+        return None;
+    }
     let cur_norm = canonical_vi_lookup(word);
+    if is_protected_chat_abbrev(&cur_norm) {
+        return None;
+    }
     let (_, target) = VI_NONWORD_TYPOS
         .iter()
         .find(|&&(typo, _)| typo == cur_norm)?;

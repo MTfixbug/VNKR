@@ -10,14 +10,20 @@
 //! - Context-aware EN ↔ VI auto-switching with 5s manual pause and instant Backspace Undo
 //! - Custom macro expansion
 
+pub mod bigram;
+pub mod cf_html;
+pub mod fst_dict;
 pub mod phonology;
 pub mod predict;
+pub mod proofread;
 pub mod shield;
 pub mod telex;
 pub mod typo;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use bigram::{disambiguate_bilingual, retroactive_bilingual_pair, BilingualDecision};
+use fst_dict::is_fst_english_word;
 use phonology::{has_vietnamese_diacritic, is_teencode_word, is_valid_vietnamese};
 use shield::{
     has_english_cluster, has_post_vowel_non_vi_consonant, is_ambiguous_short_word,
@@ -125,6 +131,16 @@ pub struct TelexEngine {
     it_protected: bool,
     consecutive_en_words: u8,
     recent_words: Vec<String>,
+    /// Exact cased text of the immediately preceding word if followed by a single space (`' '`),
+    /// enabling atomic retroactive 2-word fixes (`đặt biết ` -> `đặc biệt `).
+    prev_word_for_pair: Option<String>,
+    /// Length in UTF-16 code units of the active composition on screen when committing via `UndoLast`.
+    prev_word_sep_len: usize,
+    /// Optional external lookback words injected by TSF `ITfRange` or line ring-buffer before a new word.
+    lookback_prev1: Option<String>,
+    lookback_prev2: Option<String>,
+    /// Zero-cloud learned whitelist of user-protected words (`%LOCALAPPDATA%\VNKR\learned_whitelist.toml`).
+    learned_whitelist: BTreeSet<String>,
 }
 
 impl TelexEngine {
@@ -139,7 +155,40 @@ impl TelexEngine {
             it_protected: false,
             consecutive_en_words: 0,
             recent_words: Vec::with_capacity(4),
+            prev_word_for_pair: None,
+            prev_word_sep_len: 0,
+            lookback_prev1: None,
+            lookback_prev2: None,
+            learned_whitelist: BTreeSet::new(),
         }
+    }
+
+    pub fn set_learned_whitelist(&mut self, words: BTreeSet<String>) {
+        self.learned_whitelist = words;
+    }
+
+    pub fn add_learned_word(&mut self, word: &str) {
+        let lower = word.trim().to_ascii_lowercase();
+        if !lower.is_empty() && lower.len() <= 48 && lower.bytes().all(|b| b.is_ascii_alphabetic()) {
+            self.learned_whitelist.insert(lower);
+        }
+    }
+
+    pub fn is_learned_whitelisted(&self, word_lower: &str) -> bool {
+        self.learned_whitelist.contains(word_lower)
+    }
+
+    /// Inject 1–2 preceding words read from TSF lookback (`ITfRange`) or internal line ring-buffer.
+    pub fn set_lookback_context(&mut self, prev2: Option<&str>, prev1: Option<&str>) {
+        self.lookback_prev2 = prev2.map(|s| s.to_lowercase());
+        self.lookback_prev1 = prev1.map(|s| s.to_lowercase());
+    }
+
+    fn effective_prev_lower(&self) -> Option<&str> {
+        self.recent_words
+            .last()
+            .map(String::as_str)
+            .or(self.lookback_prev1.as_deref())
     }
 
     #[inline]
@@ -200,8 +249,14 @@ impl TelexEngine {
             return self.raw.clone();
         }
         let lower = self.raw.to_ascii_lowercase();
-        if is_it_keyword(&lower)
-            || (is_known_english_word(&lower) && !is_ambiguous_short_word(&lower))
+        let prev_lower = self.effective_prev_lower();
+        let decision = disambiguate_bilingual(prev_lower, &lower);
+        if decision == BilingualDecision::KeepEnglish
+            || self.is_learned_whitelisted(&lower)
+            || is_it_keyword(&lower)
+            || (decision != BilingualDecision::ForceVietnamese
+                && is_known_english_word(&lower)
+                && !is_ambiguous_short_word(&lower))
             || has_post_vowel_non_vi_consonant(&lower, self.config.teencode)
         {
             return self.raw.clone();
@@ -214,6 +269,10 @@ impl TelexEngine {
         self.it_protected = false;
         self.consecutive_en_words = 0;
         self.recent_words.clear();
+        self.prev_word_for_pair = None;
+        self.prev_word_sep_len = 0;
+        self.lookback_prev1 = None;
+        self.lookback_prev2 = None;
     }
 
     pub fn process_char(&mut self, ch: char, now_ms: u64) -> KeyAction {
@@ -267,10 +326,10 @@ impl TelexEngine {
             };
         }
 
-        // Standalone leading IT char (digits, paths, flags like `--raw`, dotfiles like `.env`, `$var`, `#def`, `_id`)
+        // Standalone leading IT char (digits, paths, flags like `--raw`, dotfiles like `.env`, `$var`, `#def`, `_id`, inline code `` `id` ``)
         if self.raw.is_empty()
             && (ch.is_ascii_digit()
-                || matches!(ch, '/' | '\\' | '~' | '@' | '-' | '.' | '_' | '$' | '#'))
+                || matches!(ch, '/' | '\\' | '~' | '@' | '-' | '.' | '_' | '$' | '#' | '`'))
         {
             self.raw.push(ch);
             self.it_protected = true;
@@ -293,6 +352,8 @@ impl TelexEngine {
         if self.raw.is_empty() {
             // Method A (UniKey/EVKey standard): once a word is committed, Backspace only deletes normal chars.
             self.consecutive_en_words = 0;
+            self.prev_word_for_pair = None;
+            self.prev_word_sep_len = 0;
             return KeyAction::PassThrough;
         }
 
@@ -396,9 +457,28 @@ impl TelexEngine {
         let paused = self.is_auto_switch_paused(now_ms);
         let lower = raw.to_ascii_lowercase();
 
+        let active_comp_utf16 = if was_it_protected || self.mode == LangMode::En {
+            raw.encode_utf16().count()
+        } else {
+            let lower_tmp = raw.to_ascii_lowercase();
+            if is_it_keyword(&lower_tmp)
+                || (is_known_english_word(&lower_tmp) && !is_ambiguous_short_word(&lower_tmp))
+                || has_post_vowel_non_vi_consonant(&lower_tmp, self.config.teencode)
+            {
+                raw.encode_utf16().count()
+            } else {
+                apply_telex_with_options(&raw, self.telex_opts())
+                    .text
+                    .encode_utf16()
+                    .count()
+            }
+        };
+
         // 1. Check Macros first (including keys with digits, `_`, `-`, `.`, or camelCase)
         if let Some(mut text) = self.lookup_macro(&raw, &lower).cloned() {
             self.consecutive_en_words = 0;
+            self.prev_word_for_pair = None;
+            self.prev_word_sep_len = 0;
             if let Some(b) = boundary {
                 text.push(b);
             }
@@ -409,13 +489,20 @@ impl TelexEngine {
             };
         }
 
-        // 2. Structural IT/Code Shield or built-in IT keyword
-        if was_it_protected
+        // 2. Structural IT/Code Shield, built-in IT keyword, learned whitelist, or bilingual KeepEnglish
+        let prev_lower_owned = self.effective_prev_lower().map(str::to_string);
+        let bilingual_decision = disambiguate_bilingual(prev_lower_owned.as_deref(), &lower);
+        let force_en_by_shield = was_it_protected
             || is_structural_it_for_method(&raw, self.config.input_method)
-            || is_it_keyword(&lower)
-        {
+            || self.is_learned_whitelisted(&lower)
+            || (bilingual_decision != BilingualDecision::ForceVietnamese && is_it_keyword(&lower))
+            || bilingual_decision == BilingualDecision::KeepEnglish;
+
+        if force_en_by_shield {
             let mut switch_mode = None;
-            if is_it_keyword(&lower) && self.mode == LangMode::Vi {
+            if (is_it_keyword(&lower) || bilingual_decision == BilingualDecision::KeepEnglish)
+                && self.mode == LangMode::Vi
+            {
                 self.consecutive_en_words = self.consecutive_en_words.saturating_add(1);
                 if self.config.auto_switch && !paused && self.consecutive_en_words >= 2 {
                     switch_mode = Some(LangMode::En);
@@ -424,6 +511,62 @@ impl TelexEngine {
             } else {
                 self.consecutive_en_words = 0;
             }
+
+            // Retroactive bilingual pair fix when word 2 is an IT keyword (e.g. `bú` + `ram ` -> `bus ram `).
+            if self.mode == LangMode::Vi && self.prev_word_sep_len == 1 {
+                if let Some(prev) = self.prev_word_for_pair.clone() {
+                    if let Some(fixed_prev_ascii) = retroactive_bilingual_pair(&prev, &lower) {
+                        let fp = predict::apply_case_pattern(&prev, fixed_prev_ascii);
+                        let replace_len_utf16 =
+                            prev.encode_utf16().count() + 1 + active_comp_utf16;
+                        let mut replacement =
+                            String::with_capacity(fp.len() + 1 + raw.len() + 4);
+                        replacement.push_str(&fp);
+                        replacement.push(' ');
+                        replacement.push_str(&raw);
+                        if let Some(b) = boundary {
+                            replacement.push(b);
+                        }
+                        if boundary == Some(' ') {
+                            if self.recent_words.len() >= 4 {
+                                self.recent_words.remove(0);
+                            }
+                            self.recent_words.push(lower.clone());
+                            self.lookback_prev2 = self.lookback_prev1.take();
+                            self.lookback_prev1 = Some(lower);
+                        } else {
+                            self.recent_words.clear();
+                            self.lookback_prev1 = None;
+                            self.lookback_prev2 = None;
+                        }
+                        self.prev_word_for_pair = None;
+                        self.prev_word_sep_len = 0;
+                        return KeyAction::UndoLast {
+                            replace_len_utf16,
+                            replacement,
+                            restored_mode: switch_mode,
+                        };
+                    }
+                }
+            }
+
+            if !matches!(boundary, Some('.' | '!' | '?' | ';' | ':' | '\n' | '\r'))
+                && boundary.is_some()
+                && raw.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                if self.recent_words.len() >= 4 {
+                    self.recent_words.remove(0);
+                }
+                self.recent_words.push(lower.clone());
+                self.lookback_prev2 = self.lookback_prev1.take();
+                self.lookback_prev1 = Some(lower);
+            } else {
+                self.recent_words.clear();
+                self.lookback_prev1 = None;
+                self.lookback_prev2 = None;
+            }
+            self.prev_word_for_pair = None;
+            self.prev_word_sep_len = 0;
             let mut text = raw;
             if let Some(b) = boundary {
                 text.push(b);
@@ -447,9 +590,69 @@ impl TelexEngine {
             self.consecutive_en_words = 0;
         }
 
+        // 4. Retroactive 2-word bilingual / Vietnamese context repair
+        // (`bú ram ` -> `bus ram `, `đặt biết ` -> `đặc biệt `, `bửa nay ` -> `bữa nay `, `sữa lỗi ` -> `sửa lỗi `).
+        let retro_pair = if self.mode == LangMode::Vi
+            && switch_mode.is_none()
+            && self.prev_word_sep_len == 1
+        {
+            self.prev_word_for_pair.as_deref().and_then(|prev| {
+                if let Some(fixed_prev_ascii) = retroactive_bilingual_pair(prev, &final_word.to_lowercase()) {
+                    let fp = predict::apply_case_pattern(prev, fixed_prev_ascii);
+                    return Some((prev.to_string(), fp, final_word.clone()));
+                }
+                if self.config.smart_predict {
+                    predict::predict_vi_context_pair(prev, &final_word, self.config.modern_orthography)
+                        .map(|(fp, fc)| (prev.to_string(), fp, fc))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        if let Some((orig_prev, fixed_prev, fixed_cur)) = retro_pair {
+            let replace_len_utf16 = orig_prev.encode_utf16().count() + 1 + active_comp_utf16;
+            let mut replacement = String::with_capacity(fixed_prev.len() + 1 + fixed_cur.len() + 4);
+            replacement.push_str(&fixed_prev);
+            replacement.push(' ');
+            replacement.push_str(&fixed_cur);
+            if let Some(b) = boundary {
+                replacement.push(b);
+            }
+
+            let sentence_end = matches!(boundary, Some('.' | '!' | '?' | ';' | ':' | '\n' | '\r'));
+            if sentence_end || boundary.is_none() {
+                self.recent_words.clear();
+                self.prev_word_for_pair = None;
+                self.prev_word_sep_len = 0;
+            } else {
+                if self.recent_words.len() >= 4 {
+                    self.recent_words.remove(0);
+                }
+                self.recent_words.push(fixed_cur.to_lowercase());
+                if boundary == Some(' ') {
+                    self.prev_word_for_pair = Some(fixed_cur);
+                    self.prev_word_sep_len = 1;
+                } else {
+                    self.prev_word_for_pair = None;
+                    self.prev_word_sep_len = 0;
+                }
+            }
+
+            return KeyAction::UndoLast {
+                replace_len_utf16,
+                replacement,
+                restored_mode: None,
+            };
+        }
+
         let sentence_end = matches!(boundary, Some('.' | '!' | '?' | ';' | ':' | '\n' | '\r'));
         if sentence_end || boundary.is_none() {
             self.recent_words.clear();
+            self.prev_word_for_pair = None;
+            self.prev_word_sep_len = 0;
         } else {
             let trimmed = final_word.trim();
             if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_alphabetic()) {
@@ -457,8 +660,17 @@ impl TelexEngine {
                     self.recent_words.remove(0);
                 }
                 self.recent_words.push(trimmed.to_lowercase());
+                if boundary == Some(' ') {
+                    self.prev_word_for_pair = Some(trimmed.to_string());
+                    self.prev_word_sep_len = 1;
+                } else {
+                    self.prev_word_for_pair = None;
+                    self.prev_word_sep_len = 0;
+                }
             } else {
                 self.recent_words.clear();
+                self.prev_word_for_pair = None;
+                self.prev_word_sep_len = 0;
             }
         }
 
@@ -518,7 +730,12 @@ impl TelexEngine {
         }
 
         let lower = self.raw.to_ascii_lowercase();
-        if is_it_keyword(&lower) {
+        let prev_lower = self.effective_prev_lower();
+        let decision = disambiguate_bilingual(prev_lower, &lower);
+        if decision == BilingualDecision::KeepEnglish
+            || self.is_learned_whitelisted(&lower)
+            || (decision != BilingualDecision::ForceVietnamese && is_it_keyword(&lower))
+        {
             return KeyAction::UpdateComposition {
                 text: self.raw.clone(),
                 raw: self.raw.clone(),
@@ -526,7 +743,9 @@ impl TelexEngine {
             };
         }
 
-        if (is_known_english_word(&lower) && !is_ambiguous_short_word(&lower))
+        if (decision != BilingualDecision::ForceVietnamese
+            && is_known_english_word(&lower)
+            && !is_ambiguous_short_word(&lower))
             || has_post_vowel_non_vi_consonant(&lower, self.config.teencode)
         {
             return KeyAction::UpdateComposition {
@@ -572,14 +791,20 @@ impl TelexEngine {
             );
         }
 
-        // Known unambiguous English word in Vi mode: preserve this word as English, and switch to En
-        // globally ONLY after 2 consecutive English/IT words so mixed VI+EN prose stays in Vi mode!
-        if self.config.auto_switch
-            && !paused
-            && is_known_english_word(lower)
+        let prev_lower = self.effective_prev_lower();
+        let bilingual = disambiguate_bilingual(prev_lower, lower);
+
+        // Safety Invariant 1: Known unambiguous English word in Vi mode ALWAYS stays English
+        // (even when auto_switch is off or paused), unless ForceVietnamese bigram overrides.
+        if bilingual != BilingualDecision::ForceVietnamese
             && !is_ambiguous_short_word(lower)
+            && (is_known_english_word(lower)
+                || (is_fst_english_word(lower)
+                    && self.consecutive_en_words >= 1
+                    && bilingual == BilingualDecision::KeepEnglish))
         {
-            let next_streak = self.consecutive_en_words.saturating_add(1);
+            if self.config.auto_switch && !paused {
+                let next_streak = self.consecutive_en_words.saturating_add(1);
                 let switch = if next_streak >= 2 {
                     Some(LangMode::En)
                 } else {
@@ -590,7 +815,9 @@ impl TelexEngine {
                 } else {
                     CommitReason::Normal
                 };
-            return (raw.to_string(), switch, reason, next_streak);
+                return (raw.to_string(), switch, reason, next_streak);
+            }
+            return (raw.to_string(), None, CommitReason::Normal, 0);
         }
 
         let telex = apply_telex_with_options(raw, self.telex_opts());
@@ -646,7 +873,12 @@ impl TelexEngine {
             }
         }
 
-        if self.config.smart_predict {
+        // Safety Invariant 1: Never delete/mutate known English/IT words or protected chat abbreviations.
+        if self.config.smart_predict
+            && !is_known_english_word(lower)
+            && !is_it_keyword(lower)
+            && !predict::is_protected_chat_abbrev(&telex.text.to_lowercase())
+        {
             if let Some(predicted) = predict::predict_vi_context_word(
                 self.recent_words.last().map(String::as_str),
                 &telex.text,

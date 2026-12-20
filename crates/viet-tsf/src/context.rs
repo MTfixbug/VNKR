@@ -12,14 +12,17 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_ACCESS_RIGHTS, WaitForSingleObject};
 use windows::Win32::UI::TextServices::{
     ITfCompartmentMgr, ITfContext, GUID_COMPARTMENT_EMPTYCONTEXT,
-    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_KEYBOARD_DISABLED, TS_SD_READONLY,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetWindowLongW, GetWindowTextW, PostMessageW, GWL_STYLE,
+    FindWindowW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowTextW,
+    PostMessageW, GUITHREADINFO, GWL_STYLE,
 };
 
-use crate::guids::{TRAY_WINDOW_CLASS, WM_APP_MODE_CHANGED};
+use crate::guids::{
+    TRAY_WINDOW_CLASS, WM_APP_MODE_CHANGED, WM_APP_PROOFREAD_TOAST, WM_APP_RUN_PROOFREAD,
+};
 
 const ES_PASSWORD_STYLE: i32 = 0x0020;
 
@@ -41,15 +44,8 @@ pub fn current_process_exe() -> String {
         .unwrap_or_else(|| String::from("unknown.exe"))
 }
 
-/// Best-effort lightweight site host hint on focus change for major browsers (no blocking UIA).
-pub fn extract_browser_site_hint(exe_lower: &str) -> Option<String> {
-    let is_browser = matches!(
-        exe_lower,
-        "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe"
-    );
-    if !is_browser {
-        return None;
-    }
+/// Read foreground window title cleanly (no blocking UIA).
+pub fn foreground_window_title() -> Option<String> {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return None;
@@ -59,8 +55,12 @@ pub fn extract_browser_site_hint(exe_lower: &str) -> Option<String> {
     if len == 0 {
         return None;
     }
-    let title = String::from_utf16_lossy(&buf[..len]);
-    extract_domain_from_title(&title)
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Returns the current foreground window handle as `isize` for focus-change tracking.
+pub fn foreground_hwnd_raw() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
 }
 
 /// Parse an explicit domain/host token if present in a window title (e.g., `"github.com - Chrome"`).
@@ -93,18 +93,36 @@ fn compartment_i32(comp_mgr: &ITfCompartmentMgr, guid: &windows::core::GUID) -> 
 }
 
 /// Check whether the focused TSF context or Win32 edit control is disabled or a password field.
+/// Note: We intentionally do NOT reject bare `TS_SS_TRANSITORY` because classic Win32 Edit controls
+/// (e.g. Notepad / Run dialog) expose transitory contexts; only read-only/no-hidden-text password
+/// contexts, `ES_PASSWORD`, and disabled/empty TSF compartments are bypassed.
 pub fn is_password_or_disabled_context(ctx: Option<&ITfContext>) -> bool {
-    // 1. Check Win32 ES_PASSWORD style on focused window (never reads field text).
-    let hwnd = unsafe { GetFocus() };
-    if !hwnd.0.is_null() {
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+    // 1. Check Win32 ES_PASSWORD style on focused window via GetFocus() and GetGUIThreadInfo().
+    let focus_hwnd = unsafe { GetFocus() };
+    if !focus_hwnd.0.is_null() {
+        let style = unsafe { GetWindowLongW(focus_hwnd, GWL_STYLE) };
+        if (style & ES_PASSWORD_STYLE) != 0 {
+            return true;
+        }
+    }
+    let mut gti = GUITHREADINFO {
+        cbSize: core::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(0, &mut gti) }.is_ok() && !gti.hwndFocus.0.is_null() {
+        let style = unsafe { GetWindowLongW(gti.hwndFocus, GWL_STYLE) };
         if (style & ES_PASSWORD_STYLE) != 0 {
             return true;
         }
     }
 
-    // 2. Check TSF compartments on the active context.
+    // 2. Check TSF compartments & document status flags on the active context.
     if let Some(c) = ctx {
+        if let Ok(status) = unsafe { c.GetStatus() } {
+            if (status.dwDynamicFlags & TS_SD_READONLY) != 0 {
+                return true;
+            }
+        }
         if let Ok(comp_mgr) = windows::core::Interface::cast::<ITfCompartmentMgr>(c) {
             if compartment_i32(&comp_mgr, &GUID_COMPARTMENT_KEYBOARD_DISABLED).unwrap_or(0) != 0 {
                 return true;
@@ -129,6 +147,31 @@ pub fn notify_tray_mode(mode: LangMode) {
             };
             unsafe {
                 let _ = PostMessageW(hwnd, WM_APP_MODE_CHANGED, WPARAM(wp), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Request `viet-tray` to execute safe clipboard fallback selection proofread.
+pub fn notify_tray_run_proofread() {
+    let class_w = to_wide_nul(TRAY_WINDOW_CLASS);
+    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_APP_RUN_PROOFREAD, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Ask `viet-tray` to show a lightweight toast after direct TSF proofread (`unchanged` or count fixed).
+pub fn notify_tray_proofread_toast(changes: usize, unchanged: bool) {
+    let class_w = to_wide_nul(TRAY_WINDOW_CLASS);
+    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+        if !hwnd.0.is_null() {
+            let lp = if unchanged { 2isize } else { 1isize };
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_APP_PROOFREAD_TOAST, WPARAM(changes), LPARAM(lp));
             }
         }
     }

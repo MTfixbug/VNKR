@@ -5,15 +5,19 @@
 //! 2. `RefCell` borrows are strictly scoped and dropped BEFORE invoking any COM method.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use viet_config::{
-    config_path, debug_log_path, AppConfig, ConfigLang, ConfigWatcher, DiagnosticLogger,
-    InputMethod as ConfigInputMethod, ToggleHotkey,
+    config_path, debug_log_path, learned_whitelist_path, AppConfig, ConfigLang, ConfigWatcher,
+    DiagnosticLogger, InputMethod as ConfigInputMethod, LearnedWhitelist, LearnedWhitelistWatcher,
+    ProofreadHotkey, ToggleHotkey,
 };
+use viet_engine::phonology::has_vietnamese_diacritic;
+use viet_engine::proofread::{proofread_text, ProofreadOptions};
 use viet_engine::{EngineConfig, InputMethod, KeyAction, LangMode, TelexEngine};
 use windows::core::{implement, Error, IUnknown, Interface, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, FALSE, LPARAM, TRUE, WPARAM};
@@ -35,21 +39,24 @@ use windows::Win32::UI::TextServices::{
     ITfSource, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
     ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
     TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_INVALID_COOKIE,
-    TF_MOD_ALT, TF_PRESERVEDKEY,
+    TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY,
 };
 
 use crate::context::{
-    current_process_exe, extract_browser_site_hint, is_password_or_disabled_context,
-    notify_tray_mode, poll_config_reload,
+    current_process_exe, extract_domain_from_title, foreground_hwnd_raw, foreground_window_title,
+    is_password_or_disabled_context, notify_tray_mode, notify_tray_proofread_toast,
+    notify_tray_run_proofread, poll_config_reload,
 };
 use crate::display_attr::{VnkrDisplayAttributeInfo, VnkrEnumDisplayAttributeInfo};
 use crate::edit::{
-    CommitCompositionSession, EndCompositionSession, HasNonEmptySelectionSession,
-    PeekWordBeforeCaretSession, RecomposeBeforeCaretSession, UndoLastSession,
+    CommitCompositionSession, EndCompositionSession, GetSelectedTextSession,
+    HasNonEmptySelectionSession, PeekContextBeforeCaretSession, PeekWordBeforeCaretSession,
+    RecomposeBeforeCaretSession, ReplaceSelectedTextSession, UndoLastSession,
     UpdateCompositionSession,
 };
 use crate::guids::{
     GUID_DISPLAY_ATTR_VNKR, GUID_PRESERVEDKEY_ALT_GRAVE, GUID_PRESERVEDKEY_ALT_Z,
+    GUID_PRESERVEDKEY_PROOFREAD,
 };
 use crate::langbar::{LangBarHandle, VnkrLangBarButton};
 use crate::{dec_dll_ref, inc_dll_ref, DllRefGuard};
@@ -159,6 +166,7 @@ struct ServiceState {
     langbar_handle: Rc<LangBarHandle>,
     app_config: AppConfig,
     config_watcher: ConfigWatcher,
+    whitelist_watcher: LearnedWhitelistWatcher,
     logger: DiagnosticLogger,
     engine: TelexEngine,
     hotkey: HotkeyTracker,
@@ -166,9 +174,18 @@ struct ServiceState {
     start_instant: Instant,
     last_reload_ms: u64,
     last_site_host: Option<String>,
+    last_window_title: Option<String>,
+    last_focus_hwnd: isize,
     suppress_recompose: bool,
     preserved_hotkey: Option<ToggleHotkey>,
+    preserved_proofread_hotkey: Option<ProofreadHotkey>,
     last_alt_toggle_ms: u64,
+    /// Fallback line ring-buffer (up to 16 recent words on the current line) for Terminal/Electron.
+    line_ring_buffer: Vec<String>,
+    /// Double-Esc / 3x-restore tracking for zero-cloud adaptive whitelist learning.
+    last_escaped_word: Option<String>,
+    last_escape_ms: u64,
+    restore_counts: HashMap<String, u8>,
 }
 
 impl ServiceState {
@@ -177,9 +194,12 @@ impl ServiceState {
         let engine_cfg = to_engine_config(&app_config);
         let exe_name = current_process_exe();
         let mut engine = TelexEngine::new(engine_cfg);
-        if let Some(lang) = app_config.resolve_mode_for(&exe_name, None) {
-            engine.set_mode(to_lang_mode(lang));
-        }
+        let wl = LearnedWhitelist::load_from(&learned_whitelist_path());
+        engine.set_learned_whitelist(wl.words);
+        let initial_mode = app_config
+            .resolve_mode_with_title(&exe_name, None, None)
+            .unwrap_or(app_config.default_mode);
+        engine.set_mode(to_lang_mode(initial_mode));
         let initial_vi = engine.mode() == LangMode::Vi;
         let logger = DiagnosticLogger::new(debug_log_path(), app_config.diagnostic_log);
         Self {
@@ -190,6 +210,7 @@ impl ServiceState {
             langbar_item: None,
             langbar_handle: LangBarHandle::new(initial_vi),
             config_watcher: ConfigWatcher::new(config_path()),
+            whitelist_watcher: LearnedWhitelistWatcher::new(learned_whitelist_path()),
             app_config,
             logger,
             engine,
@@ -198,9 +219,80 @@ impl ServiceState {
             start_instant: Instant::now(),
             last_reload_ms: 0,
             last_site_host: None,
+            last_window_title: None,
+            last_focus_hwnd: 0,
             suppress_recompose: false,
             preserved_hotkey: None,
+            preserved_proofread_hotkey: None,
             last_alt_toggle_ms: 0,
+            line_ring_buffer: Vec::with_capacity(16),
+            last_escaped_word: None,
+            last_escape_ms: 0,
+            restore_counts: HashMap::new(),
+        }
+    }
+
+    fn record_committed_text_to_ring(&mut self, committed: &str) {
+        if committed.contains('\n') || committed.contains('\r') {
+            self.line_ring_buffer.clear();
+            return;
+        }
+        for tok in committed.split_whitespace() {
+            let clean = tok.trim_matches(|c: char| !c.is_alphabetic());
+            if !clean.is_empty() && clean.len() <= 48 {
+                if self.line_ring_buffer.len() >= 16 {
+                    self.line_ring_buffer.remove(0);
+                }
+                self.line_ring_buffer.push(clean.to_lowercase());
+            }
+        }
+    }
+
+    fn fallback_last_two_words(&self) -> (Option<String>, Option<String>) {
+        let len = self.line_ring_buffer.len();
+        match len {
+            0 => (None, None),
+            1 => (None, Some(self.line_ring_buffer[0].clone())),
+            _ => (
+                Some(self.line_ring_buffer[len - 2].clone()),
+                Some(self.line_ring_buffer[len - 1].clone()),
+            ),
+        }
+    }
+
+    fn record_escape_and_maybe_learn(&mut self, raw_word: &str, is_pw: bool) {
+        if is_pw {
+            return;
+        }
+        let lower = raw_word.trim().to_ascii_lowercase();
+        if lower.len() < 2 || lower.len() > 48 || !lower.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return;
+        }
+        let now_ms = self.now_ms();
+        self.last_escaped_word = Some(lower.clone());
+        self.last_escape_ms = now_ms;
+        let count = self.restore_counts.entry(lower.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count >= 3 {
+            self.engine.add_learned_word(&lower);
+            let _ = LearnedWhitelist::add_word_and_save(&learned_whitelist_path(), &lower);
+            self.restore_counts.remove(&lower);
+        }
+    }
+
+    fn check_double_escape_learn(&mut self, is_pw: bool) {
+        if is_pw {
+            return;
+        }
+        let now_ms = self.now_ms();
+        if now_ms.saturating_sub(self.last_escape_ms) <= 800 {
+            if let Some(word) = self.last_escaped_word.take() {
+                self.engine.add_learned_word(&word);
+                let _ = LearnedWhitelist::add_word_and_save(&learned_whitelist_path(), &word);
+                self.restore_counts.remove(&word);
+            }
+        } else {
+            self.last_escaped_word = None;
         }
     }
 
@@ -218,18 +310,47 @@ impl ServiceState {
             let eng_cfg = to_engine_config(&new_cfg);
             self.logger.set_enabled(new_cfg.diagnostic_log);
             self.engine.set_config(eng_cfg);
-            if let Some(lang) = new_cfg.resolve_mode_for(&self.exe_name, self.last_site_host.as_deref()) {
+            if let Some(lang) = new_cfg.resolve_mode_with_title(
+                &self.exe_name,
+                self.last_site_host.as_deref(),
+                self.last_window_title.as_deref(),
+            ) {
                 self.engine.set_mode(to_lang_mode(lang));
             }
             self.app_config = new_cfg;
         }
+        if let Some(wl) = self.whitelist_watcher.reload_if_changed() {
+            self.engine.set_learned_whitelist(wl.words);
+        }
     }
 
     fn apply_focus_context(&mut self) {
-        let site = extract_browser_site_hint(&self.exe_name);
+        let hwnd = foreground_hwnd_raw();
+        let hwnd_changed = hwnd != 0 && hwnd != self.last_focus_hwnd;
+        self.last_focus_hwnd = hwnd;
+
+        let title = foreground_window_title();
+        let is_browser = matches!(
+            self.exe_name.as_str(),
+            "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe"
+        );
+        let site = if is_browser {
+            title.as_deref().and_then(extract_domain_from_title)
+        } else {
+            None
+        };
         self.last_site_host = site.clone();
-        if let Some(lang) = self.app_config.resolve_mode_for(&self.exe_name, site.as_deref()) {
+        self.last_window_title = title.clone();
+
+        if let Some(lang) = self.app_config.resolve_mode_with_title(
+            &self.exe_name,
+            site.as_deref(),
+            title.as_deref(),
+        ) {
             self.engine.set_mode(to_lang_mode(lang));
+        } else if hwnd_changed {
+            // New window without an explicit override always starts in factory default mode (`Vi`).
+            self.engine.set_mode(to_lang_mode(self.app_config.default_mode));
         }
     }
 }
@@ -272,6 +393,72 @@ fn preserved_spec(hotkey: ToggleHotkey) -> Option<(GUID, TF_PRESERVEDKEY)> {
         )),
         ToggleHotkey::CtrlShift => None,
     }
+}
+
+fn preserved_proofread_spec(hotkey: ProofreadHotkey) -> Option<(GUID, TF_PRESERVEDKEY)> {
+    match hotkey {
+        ProofreadHotkey::CtrlAltV => Some((
+            GUID_PRESERVEDKEY_PROOFREAD,
+            TF_PRESERVEDKEY {
+                uVKey: 'V' as u32,
+                uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
+            },
+        )),
+        ProofreadHotkey::CtrlAltS => Some((
+            GUID_PRESERVEDKEY_PROOFREAD,
+            TF_PRESERVEDKEY {
+                uVKey: 'S' as u32,
+                uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
+            },
+        )),
+        ProofreadHotkey::AltShiftV => Some((
+            GUID_PRESERVEDKEY_PROOFREAD,
+            TF_PRESERVEDKEY {
+                uVKey: 'V' as u32,
+                uModifiers: TF_MOD_ALT | TF_MOD_SHIFT,
+            },
+        )),
+        ProofreadHotkey::Disabled => None,
+    }
+}
+
+fn matches_proofread_key(
+    hk: ProofreadHotkey,
+    vk: u16,
+    ctrl_down: bool,
+    alt_down: bool,
+    shift_down: bool,
+    win_down: bool,
+) -> bool {
+    if win_down {
+        return false;
+    }
+    match hk {
+        ProofreadHotkey::CtrlAltV => ctrl_down && alt_down && !shift_down && vk == ('V' as u16),
+        ProofreadHotkey::CtrlAltS => ctrl_down && alt_down && !shift_down && vk == ('S' as u16),
+        ProofreadHotkey::AltShiftV => !ctrl_down && alt_down && shift_down && vk == ('V' as u16),
+        ProofreadHotkey::Disabled => false,
+    }
+}
+
+fn is_clipboard_fallback_app(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "zalo.exe"
+            | "teams.exe"
+            | "ms-teams.exe"
+            | "slack.exe"
+            | "winword.exe"
+            | "excel.exe"
+            | "outlook.exe"
+            | "olk.exe"
+            | "chrome.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "brave.exe"
+            | "vivaldi.exe"
+            | "opera.exe"
+    )
 }
 
 fn to_lang_mode(lang: ConfigLang) -> LangMode {
@@ -403,7 +590,7 @@ fn us_qwerty_hkl() -> HKL {
         let klid: Vec<u16> = "00000409\0".encode_utf16().collect();
         match unsafe { LoadKeyboardLayoutW(PCWSTR(klid.as_ptr()), KLF_NOTELLSHELL) } {
             Ok(hkl) if !hkl.0.is_null() => hkl.0 as usize,
-            _ => 0x0409_0409usize,
+            _ => 0x0000_0409usize,
         }
     });
     HKL(raw as *mut core::ffi::c_void)
@@ -457,19 +644,26 @@ impl VietTextService {
     }
 
     fn sync_preserved_key(&self, unregister_only: bool) {
-        let (tm_opt, tid, prev_hk, target_hk) = {
+        let (tm_opt, tid, prev_hk, target_hk, prev_pr, target_pr) = {
             let mut st = self.state.borrow_mut();
             let target = if unregister_only {
                 None
             } else {
                 Some(st.app_config.toggle_hotkey)
             };
+            let target_pr = if unregister_only {
+                None
+            } else {
+                Some(st.app_config.proofread_hotkey)
+            };
             let prev = st.preserved_hotkey;
-            if prev == target {
+            let prev_pr = st.preserved_proofread_hotkey;
+            if prev == target && prev_pr == target_pr {
                 return;
             }
             st.preserved_hotkey = target;
-            (st.thread_mgr.clone(), st.client_id, prev, target)
+            st.preserved_proofread_hotkey = target_pr;
+            (st.thread_mgr.clone(), st.client_id, prev, target, prev_pr, target_pr)
         };
 
         let Some(tm) = tm_opt else {
@@ -479,21 +673,102 @@ impl VietTextService {
             return;
         };
 
-        if let Some(old_hk) = prev_hk {
-            if let Some((guid, pk)) = preserved_spec(old_hk) {
-                unsafe {
-                    let _ = key_mgr.UnpreserveKey(&guid, &pk);
+        if prev_hk != target_hk {
+            if let Some(old_hk) = prev_hk {
+                if let Some((guid, pk)) = preserved_spec(old_hk) {
+                    unsafe {
+                        let _ = key_mgr.UnpreserveKey(&guid, &pk);
+                    }
+                }
+            }
+            if let Some(new_hk) = target_hk {
+                if let Some((guid, pk)) = preserved_spec(new_hk) {
+                    let desc: Vec<u16> = "VNKR Toggle".encode_utf16().collect();
+                    unsafe {
+                        let _ = key_mgr.PreserveKey(tid, &guid, &pk, &desc);
+                    }
                 }
             }
         }
-        if let Some(new_hk) = target_hk {
-            if let Some((guid, pk)) = preserved_spec(new_hk) {
-                let desc: Vec<u16> = "VNKR Toggle".encode_utf16().collect();
-                unsafe {
-                    let _ = key_mgr.PreserveKey(tid, &guid, &pk, &desc);
+        if prev_pr != target_pr {
+            if let Some(old_pr) = prev_pr {
+                if let Some((guid, pk)) = preserved_proofread_spec(old_pr) {
+                    unsafe {
+                        let _ = key_mgr.UnpreserveKey(&guid, &pk);
+                    }
+                }
+            }
+            if let Some(new_pr) = target_pr {
+                if let Some((guid, pk)) = preserved_proofread_spec(new_pr) {
+                    let desc: Vec<u16> = "VNKR Proofread".encode_utf16().collect();
+                    unsafe {
+                        let _ = key_mgr.PreserveKey(tid, &guid, &pk, &desc);
+                    }
                 }
             }
         }
+    }
+
+    fn run_proofread_hybrid(&self, pic: Option<&ITfContext>) {
+        if is_password_or_disabled_context(pic) {
+            return;
+        }
+        let (exe_name, client_id, modern, teencode) = {
+            let st = self.state.borrow();
+            (
+                st.exe_name.clone(),
+                st.client_id,
+                st.app_config.modern_orthography,
+                st.app_config.teencode,
+            )
+        };
+        self.commit_current_if_any(pic, client_id);
+
+        if let Some(ctx) = pic {
+            if !is_clipboard_fallback_app(&exe_name) {
+                let sel_slot = Rc::new(RefCell::new(None));
+                let read_sess: ITfEditSession = GetSelectedTextSession {
+                    context: ctx.clone(),
+                    result: Rc::clone(&sel_slot),
+                    _dll_ref: DllRefGuard::new(),
+                }
+                .into();
+                self.request_edit_read(ctx, client_id, read_sess);
+                let selected_opt = { sel_slot.borrow_mut().take() };
+                if let Some(selected) = selected_opt {
+                    if !selected.trim().is_empty() {
+                        let wl = LearnedWhitelist::load_from(&learned_whitelist_path());
+                        let opts = ProofreadOptions {
+                            modern_orthography: modern,
+                            teencode,
+                            learned_whitelist: wl.words,
+                        };
+                        let res = proofread_text(&selected, &opts);
+                        if res.changes.is_empty() {
+                            notify_tray_proofread_toast(0, true);
+                            return;
+                        }
+                        let applied_slot = Rc::new(RefCell::new(false));
+                        let rep_sess: ITfEditSession = ReplaceSelectedTextSession {
+                            context: ctx.clone(),
+                            replacement_utf16: res.output.encode_utf16().collect(),
+                            applied: Rc::clone(&applied_slot),
+                            _dll_ref: DllRefGuard::new(),
+                        }
+                        .into();
+                        if self.request_edit_sync(ctx, client_id, &rep_sess)
+                            && *applied_slot.borrow()
+                        {
+                            notify_tray_proofread_toast(res.changes.len(), false);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clipboard fallback path handled safely on worker thread in `vnkr-tray.exe`.
+        notify_tray_run_proofread();
     }
 
     fn sync_mode_ui(&self, mode: LangMode) {
@@ -797,18 +1072,40 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 || is_key_down_vk(VK_RWIN.0 as i32)
                 || is_win_vk(vk);
 
-            let (hotkey_triggered, enabled, has_raw, has_undo, client_id, need_sync_pk) = {
+            // Check password / disabled context FIRST outside any RefCell borrow (COM safety invariant).
+            let is_pw = is_password_or_disabled_context(pic);
+            if is_pw {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.engine.reset();
+                    st.hotkey.reset();
+                }
+                *self.comp_slot.borrow_mut() = None;
+                return Ok(FALSE);
+            }
+
+            let (enabled, client_id, has_raw, has_undo, hotkey_triggered, need_sync_pk) = {
                 let mut st = self.state.borrow_mut();
                 st.reload_config_if_needed(false);
                 let hk = st.app_config.toggle_hotkey;
-                let triggered = st.hotkey.on_key_down(hk, vk, alt_down, ctrl_down, win_down);
-                let need_sync = st.preserved_hotkey != Some(hk);
+                let pr_hk = st.app_config.proofread_hotkey;
+                let shift_down = is_key_down_vk(VK_SHIFT.0 as i32)
+                    || is_key_down_vk(VK_LSHIFT.0 as i32)
+                    || is_key_down_vk(VK_RSHIFT.0 as i32)
+                    || is_shift_vk(vk);
+                let triggered = st.hotkey.on_key_down(hk, vk, alt_down, ctrl_down, win_down)
+                    || (st.app_config.enabled
+                        && matches_proofread_key(
+                            pr_hk, vk, ctrl_down, alt_down, shift_down, win_down,
+                        ));
+                let need_sync = st.preserved_hotkey != Some(hk)
+                    || st.preserved_proofread_hotkey != Some(pr_hk);
                 (
-                    triggered,
                     st.app_config.enabled,
+                    st.client_id,
                     !st.engine.current_raw().is_empty(),
                     st.engine.has_pending_undo(),
-                    st.client_id,
+                    triggered,
                     need_sync,
                 )
             };
@@ -819,14 +1116,6 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
 
             if hotkey_triggered {
                 return Ok(TRUE);
-            }
-
-            if is_password_or_disabled_context(pic) {
-                if has_raw || has_comp {
-                    self.state.borrow_mut().engine.reset();
-                    *self.comp_slot.borrow_mut() = None;
-                }
-                return Ok(FALSE);
             }
 
             if !enabled {
@@ -893,6 +1182,13 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
             }
             if vk == VK_ESCAPE.0 {
                 self.state.borrow_mut().suppress_recompose = true;
+                let has_double_esc = {
+                    let st = self.state.borrow();
+                    !has_raw && st.now_ms().saturating_sub(st.last_escape_ms) <= 800 && st.last_escaped_word.is_some()
+                };
+                if has_double_esc {
+                    self.state.borrow_mut().check_double_escape_learn(is_pw);
+                }
                 return Ok(BOOL::from(has_raw));
             }
 
@@ -956,8 +1252,24 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 || is_key_down_vk(VK_RWIN.0 as i32)
                 || is_win_vk(vk);
 
-            let (is_alt_hotkey, enabled, client_id) = {
+            // Check password / disabled context FIRST before ANY hotkey, Telex, VNI, or number-row logic.
+            let is_pw = is_password_or_disabled_context(pic);
+            if is_pw {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.engine.reset();
+                    st.hotkey.reset();
+                }
+                *self.comp_slot.borrow_mut() = None;
+                return Ok(FALSE);
+            }
+
+            let (is_alt_hotkey, is_proofread_hk, enabled, client_id) = {
                 let st = self.state.borrow();
+                let shift_down = is_key_down_vk(VK_SHIFT.0 as i32)
+                    || is_key_down_vk(VK_LSHIFT.0 as i32)
+                    || is_key_down_vk(VK_RSHIFT.0 as i32)
+                    || is_shift_vk(vk);
                 let is_hk = match st.app_config.toggle_hotkey {
                     ToggleHotkey::AltZ => alt_down && !ctrl_down && !win_down && vk == ('Z' as u16),
                     ToggleHotkey::AltGrave => {
@@ -965,8 +1277,22 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     }
                     ToggleHotkey::CtrlShift => false,
                 };
-                (is_hk, st.app_config.enabled, st.client_id)
+                let is_pr = st.app_config.enabled
+                    && matches_proofread_key(
+                        st.app_config.proofread_hotkey,
+                        vk,
+                        ctrl_down,
+                        alt_down,
+                        shift_down,
+                        win_down,
+                    );
+                (is_hk, is_pr, st.app_config.enabled, st.client_id)
             };
+
+            if is_proofread_hk {
+                self.run_proofread_hybrid(pic);
+                return Ok(TRUE);
+            }
 
             if is_alt_hotkey {
                 self.commit_current_if_any(pic, client_id);
@@ -992,13 +1318,6 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     self.sync_mode_ui(new_mode);
                 }
                 return Ok(TRUE);
-            }
-
-            let is_pw = is_password_or_disabled_context(pic);
-            if is_pw {
-                self.state.borrow_mut().engine.reset();
-                *self.comp_slot.borrow_mut() = None;
-                return Ok(FALSE);
             }
             if !enabled {
                 return Ok(FALSE);
@@ -1038,6 +1357,8 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 if vk == VK_RETURN.0 || vk == VK_DELETE.0 {
                     self.state.borrow_mut().suppress_recompose = true;
                 }
+                // Reset internal line ring-buffer on caret navigation / Enter / Tab / Delete (Mốc 2.2).
+                self.state.borrow_mut().line_ring_buffer.clear();
                 let has_raw_or_comp = {
                     let st = self.state.borrow();
                     !st.engine.current_raw().is_empty()
@@ -1063,7 +1384,7 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
 
             if vk != VK_BACK.0 && vk != VK_ESCAPE.0 {
                 if let Some(ch) = translated_char {
-                    let can_try_recompose = {
+                    let (can_try_recompose, suppress_ascii_recompose) = {
                         let st = self.state.borrow();
                         let valid_key = match st.app_config.input_method {
                             ConfigInputMethod::Telex => matches!(
@@ -1072,10 +1393,12 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                             ),
                             ConfigInputMethod::Vni => ch.is_ascii_digit(),
                         };
-                        !st.suppress_recompose
-                            && st.engine.current_raw().is_empty()
-                            && st.engine.mode() == LangMode::Vi
-                            && valid_key
+                        (
+                            st.engine.current_raw().is_empty()
+                                && st.engine.mode() == LangMode::Vi
+                                && valid_key,
+                            st.suppress_recompose,
+                        )
                     };
                     if can_try_recompose {
                         let peek_res = Rc::new(RefCell::new(None));
@@ -1088,45 +1411,73 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                         self.request_edit_read(ctx, client_id, peek_sess);
                         let peek_word_opt = { peek_res.borrow_mut().take() };
                         if let Some((left_word, replace_len_utf16)) = peek_word_opt {
-                            let recompose_act = {
-                                let mut st = self.state.borrow_mut();
-                                st.engine.try_recompose_word(&left_word, ch)
-                            };
-                            if let Some(KeyAction::UpdateComposition { text, .. }) = recompose_act {
-                                let comp_sink = self.comp_sink()?;
-                                let (atom, exe_name, should_log) = {
-                                    let st = self.state.borrow();
-                                    let atom = if st.app_config.show_underline {
-                                        0
-                                    } else {
-                                        st.display_attr_atom
-                                    };
-                                    (atom, st.exe_name.clone(), st.logger.is_enabled())
+                            // True TSF Reconversion (Mốc 2.3): allow fixing already-accented Vietnamese
+                            // words (`sữa` + `r` -> `sửa`) even after mouse click, while never recomposing
+                            // plain ASCII words (e.g. `code` + `r`) when `suppress_recompose` is active.
+                            if !suppress_ascii_recompose || has_vietnamese_diacritic(&left_word) {
+                                let recompose_act = {
+                                    let mut st = self.state.borrow_mut();
+                                    st.engine.try_recompose_word(&left_word, ch)
                                 };
-                                if should_log {
-                                    let latency_us = t0.elapsed().as_micros() as u64;
-                                    self.state.borrow().logger.log_event(
-                                        &exe_name,
-                                        is_pw,
-                                        "recompose",
-                                        latency_us,
-                                        "comp",
-                                    );
+                                if let Some(KeyAction::UpdateComposition { text, .. }) = recompose_act {
+                                    let comp_sink = self.comp_sink()?;
+                                    let (atom, exe_name, should_log) = {
+                                        let st = self.state.borrow();
+                                        let atom = if st.app_config.show_underline {
+                                            0
+                                        } else {
+                                            st.display_attr_atom
+                                        };
+                                        (atom, st.exe_name.clone(), st.logger.is_enabled())
+                                    };
+                                    if should_log {
+                                        let latency_us = t0.elapsed().as_micros() as u64;
+                                        self.state.borrow().logger.log_event(
+                                            &exe_name,
+                                            is_pw,
+                                            "recompose",
+                                            latency_us,
+                                            "comp",
+                                        );
+                                    }
+                                    let sess: ITfEditSession = RecomposeBeforeCaretSession {
+                                        context: ctx.clone(),
+                                        comp_slot: Rc::clone(&self.comp_slot),
+                                        comp_sink,
+                                        replace_len_utf16,
+                                        text_utf16: text.encode_utf16().collect(),
+                                        display_attr_atom: atom,
+                                        _dll_ref: DllRefGuard::new(),
+                                    }
+                                    .into();
+                                    self.request_edit(ctx, client_id, sess);
+                                    return Ok(TRUE);
                                 }
-                                let sess: ITfEditSession = RecomposeBeforeCaretSession {
-                                    context: ctx.clone(),
-                                    comp_slot: Rc::clone(&self.comp_slot),
-                                    comp_sink,
-                                    replace_len_utf16,
-                                    text_utf16: text.encode_utf16().collect(),
-                                    display_attr_atom: atom,
-                                    _dll_ref: DllRefGuard::new(),
-                                }
-                                .into();
-                                self.request_edit(ctx, client_id, sess);
-                                return Ok(TRUE);
                             }
                         }
+                    }
+
+                    // TSF Lookback (Mốc 2.2): when starting a new word in Vi mode, peek 1–2 preceding
+                    // words via `ITfRange` (falling back to the internal line ring-buffer for Terminal/Electron).
+                    let starting_new_word = {
+                        let st = self.state.borrow();
+                        st.engine.current_raw().is_empty()
+                            && st.engine.mode() == LangMode::Vi
+                            && ch.is_ascii_alphabetic()
+                    };
+                    if starting_new_word {
+                        let ctx_res = Rc::new(RefCell::new(None));
+                        let ctx_sess: ITfEditSession = PeekContextBeforeCaretSession {
+                            context: ctx.clone(),
+                            result: Rc::clone(&ctx_res),
+                            _dll_ref: DllRefGuard::new(),
+                        }
+                        .into();
+                        self.request_edit_read(ctx, client_id, ctx_sess);
+                        let peeked = { ctx_res.borrow_mut().take() };
+                        let mut st = self.state.borrow_mut();
+                        let (p2, p1) = peeked.unwrap_or_else(|| st.fallback_last_two_words());
+                        st.engine.set_lookback_context(p2.as_deref(), p1.as_deref());
                     }
                 }
             }
@@ -1137,7 +1488,15 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     st.engine.process_backspace()
                 } else if vk == VK_ESCAPE.0 {
                     st.suppress_recompose = true;
-                    st.engine.escape_restore()
+                    let esc_raw = st.engine.current_raw().to_string();
+                    if esc_raw.is_empty() {
+                        st.check_double_escape_learn(is_pw);
+                        KeyAction::PassThrough
+                    } else {
+                        let act = st.engine.escape_restore();
+                        st.record_escape_and_maybe_learn(&esc_raw, is_pw);
+                        act
+                    }
                 } else if let Some(ch) = translated_char {
                     st.suppress_recompose = false;
                     let now_ms = st.now_ms();
@@ -1206,6 +1565,7 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 KeyAction::Commit {
                     text, switch_mode, ..
                 } => {
+                    self.state.borrow_mut().record_committed_text_to_ring(&text);
                     let sess: ITfEditSession = CommitCompositionSession {
                         context: ctx.clone(),
                         comp_slot: Rc::clone(&self.comp_slot),
@@ -1281,16 +1641,25 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 return Ok(FALSE);
             }
             let guid = unsafe { *rguid };
-            let (matched, enabled, client_id) = {
+            let (matched_toggle, matched_proofread, enabled, client_id) = {
                 let st = self.state.borrow();
-                let m = match st.app_config.toggle_hotkey {
+                let m_toggle = match st.app_config.toggle_hotkey {
                     ToggleHotkey::AltZ => guid == GUID_PRESERVEDKEY_ALT_Z,
                     ToggleHotkey::AltGrave => guid == GUID_PRESERVEDKEY_ALT_GRAVE,
                     ToggleHotkey::CtrlShift => false,
                 };
-                (m, st.app_config.enabled, st.client_id)
+                let m_pr = st.app_config.proofread_hotkey != ProofreadHotkey::Disabled
+                    && guid == GUID_PRESERVEDKEY_PROOFREAD;
+                (m_toggle, m_pr, st.app_config.enabled, st.client_id)
             };
-            if !matched || !enabled || is_password_or_disabled_context(pic) {
+            if !enabled || is_password_or_disabled_context(pic) {
+                return Ok(FALSE);
+            }
+            if matched_proofread {
+                self.run_proofread_hybrid(pic);
+                return Ok(TRUE);
+            }
+            if !matched_toggle {
                 return Ok(FALSE);
             }
             self.commit_current_if_any(pic, client_id);
@@ -1353,6 +1722,7 @@ impl ITfThreadMgrEventSink_Impl for VietTextService_Impl {
                 let mut st = self.state.borrow_mut();
                 st.engine.reset();
                 st.hotkey.reset();
+                st.line_ring_buffer.clear();
                 st.suppress_recompose = false;
                 st.reload_config_if_needed(true);
                 st.apply_focus_context();

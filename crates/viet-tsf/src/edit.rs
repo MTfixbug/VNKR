@@ -388,3 +388,171 @@ impl ITfEditSession_Impl for HasNonEmptySelectionSession_Impl {
         }
     }
 }
+
+/// Extract up to 2 preceding words `(prev2, prev1)` immediately before the caret for TSF Lookback (Mốc 2.2).
+pub fn extract_last_two_words(text: &str) -> (Option<String>, Option<String>) {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let mut words: Vec<String> = Vec::new();
+    for raw_tok in trimmed.split_whitespace().rev() {
+        let tok = raw_tok.trim_matches(|c: char| !c.is_alphabetic());
+        if !tok.is_empty() && tok.chars().all(|c| c.is_alphabetic()) {
+            words.push(tok.to_string());
+            if words.len() == 2 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    match words.len() {
+        0 => (None, None),
+        1 => (None, Some(words.remove(0))),
+        _ => {
+            let p1 = words.remove(0);
+            let p2 = words.remove(0);
+            (Some(p2), Some(p1))
+        }
+    }
+}
+
+pub type PrecedingWordsSlot = Rc<RefCell<Option<(Option<String>, Option<String>)>>>;
+
+#[implement(ITfEditSession)]
+pub struct PeekContextBeforeCaretSession {
+    pub context: ITfContext,
+    pub result: PrecedingWordsSlot,
+    pub(crate) _dll_ref: crate::DllRefGuard,
+}
+
+impl ITfEditSession_Impl for PeekContextBeforeCaretSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let mut sel = [TF_SELECTION::default()];
+            let mut fetched = 0u32;
+            unsafe { self.context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            let range_opt = unsafe { ManuallyDrop::take(&mut sel[0].range) };
+            let Some(range) = range_opt else {
+                return Ok(());
+            };
+            if fetched == 0 || !unsafe { range.IsEmpty(ec)? }.as_bool() {
+                return Ok(());
+            }
+
+            let peek_range = unsafe { range.Clone()? };
+            let mut shifted = 0i32;
+            unsafe { peek_range.ShiftStart(ec, -48, &mut shifted, std::ptr::null())? };
+            if shifted >= 0 {
+                return Ok(());
+            }
+
+            let mut buf = [0u16; 96];
+            let mut cch = 0u32;
+            unsafe { peek_range.GetText(ec, 0, &mut buf, &mut cch)? };
+            let slice = &buf[..(cch as usize).min(buf.len())];
+            if let Ok(text) = String::from_utf16(slice) {
+                if !text.trim().is_empty() {
+                    *self.result.borrow_mut() = Some(extract_last_two_words(&text));
+                }
+            }
+            Ok(())
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+/// Direct TSF selection read session for Selection Proofread (Mốc 3.2).
+#[implement(ITfEditSession)]
+pub struct GetSelectedTextSession {
+    pub context: ITfContext,
+    pub result: Rc<RefCell<Option<String>>>,
+    pub(crate) _dll_ref: crate::DllRefGuard,
+}
+
+impl ITfEditSession_Impl for GetSelectedTextSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let mut sel = [TF_SELECTION::default()];
+            let mut fetched = 0u32;
+            unsafe { self.context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            let range_opt = unsafe { ManuallyDrop::take(&mut sel[0].range) };
+            let Some(range) = range_opt else {
+                return Ok(());
+            };
+            if fetched == 0 || unsafe { range.IsEmpty(ec)? }.as_bool() {
+                return Ok(());
+            }
+            let mut out = Vec::<u16>::new();
+            let mut buf = [0u16; 512];
+            let cur = unsafe { range.Clone()? };
+            loop {
+                let mut cch = 0u32;
+                if unsafe { cur.GetText(ec, 0, &mut buf, &mut cch) }.is_err() || cch == 0 {
+                    break;
+                }
+                let n = (cch as usize).min(buf.len());
+                out.extend_from_slice(&buf[..n]);
+                if out.len() >= 16_384 {
+                    break;
+                }
+                let mut shifted = 0i32;
+                if unsafe { cur.ShiftStart(ec, n as i32, &mut shifted, std::ptr::null()) }.is_err()
+                    || shifted <= 0
+                {
+                    break;
+                }
+            }
+            if !out.is_empty() {
+                if let Ok(s) = String::from_utf16(&out) {
+                    if !s.is_empty() {
+                        *self.result.borrow_mut() = Some(s);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+/// Direct TSF selection replace session for Selection Proofread (Mốc 3.2).
+#[implement(ITfEditSession)]
+pub struct ReplaceSelectedTextSession {
+    pub context: ITfContext,
+    pub replacement_utf16: Vec<u16>,
+    pub applied: Rc<RefCell<bool>>,
+    pub(crate) _dll_ref: crate::DllRefGuard,
+}
+
+impl ITfEditSession_Impl for ReplaceSelectedTextSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let mut sel = [TF_SELECTION::default()];
+            let mut fetched = 0u32;
+            unsafe { self.context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            let range_opt = unsafe { ManuallyDrop::take(&mut sel[0].range) };
+            let Some(range) = range_opt else {
+                return Ok(());
+            };
+            if fetched == 0 || unsafe { range.IsEmpty(ec)? }.as_bool() {
+                return Ok(());
+            }
+            unsafe { range.SetText(ec, 0, &self.replacement_utf16)? };
+            set_caret_at_end(&self.context, ec, &range)?;
+            *self.applied.borrow_mut() = true;
+            Ok(())
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Ok(()),
+        }
+    }
+}

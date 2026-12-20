@@ -6,7 +6,7 @@
 
 **Bộ gõ tiếng Việt Telex & VNI cho Windows 11. Chạy như bàn phím hệ thống, viết bằng Rust, cài bằng một file.**
 
-[![Release](https://img.shields.io/badge/version-v1.8.0-C84B31)](https://github.com/MTfixbug/VNKR/releases)
+[![Release](https://img.shields.io/badge/version-v1.9.0-C84B31)](https://github.com/MTfixbug/VNKR/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](https://github.com/MTfixbug/VNKR)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange)](https://github.com/MTfixbug/VNKR)
@@ -22,7 +22,9 @@
 - **Là bàn phím hệ thống.** VNKR đăng ký qua Text Services Framework (TSF) nên chạy bên trong tiến trình của ứng dụng đang gõ. Bộ gõ hoạt động trong trình duyệt Chromium và Firefox, Electron, UWP, Windows Terminal và cả ứng dụng chạy quyền Administrator, không cần chạy riêng bộ gõ bằng quyền cao.
 - **Gõ Anh và Việt xen kẽ không phải bấm chuyển liên tục.** Đường dẫn, URL, cờ dòng lệnh (`--flag`), biến môi trường (`$PATH`), `snake_case` và `camelCase` được giữ nguyên. Gõ hai từ tiếng Anh liên tiếp thì VNKR tự chuyển sang chế độ English.
 - **Tự sửa lỗi gõ nhanh.** `viecj` ra `việc`, `ddiemr` ra `điểm`. Gõ sai dấu, chốt từ bằng Space, lùi lại bấm phím dấu mới thì VNKR sửa tại chỗ: `sữa` + `r` ra `sửa`. Gõ xong nhấn `Enter` trực tiếp trong ứng dụng chat (như Zalo) gửi tin ngay mà không bị xuống dòng hay nhảy con trỏ.
-- **Nhỏ gọn.** Bộ cài khoảng 1.8 MB. Tiến trình khay hệ thống dùng khoảng 1.7 MB bộ nhớ riêng.
+- **Mặc định mở Tiếng Việt (`Vi`) + Từ điển FST song ngữ & TSF Lookback (mới ở `1.9.0`):** tự kích hoạt VNKR ở chế độ `Vi` (trừ ô mật khẩu, Remote Desktop, `[per_app]`, `[per_site]`, `[per_title]`), tra cứu từ điển nén 5,069 từ Anh/IT trong `< 0.01 ms` và đọc ngược 1–2 từ liền trước để không dính dấu ngay từ từ tiếng Anh đầu tiên (`fix for`, `check docs`, `gửi mail`, `con nas`, `ổ sas`, `file tar`, `bus ram`, `khai báo var`).
+- **Bôi đen sửa chính tả (`Ctrl + Alt + V`, mới ở `1.9.0`):** ưu tiên ghi trực tiếp qua TSF, fallback clipboard 6 tầng an toàn (giữ nguyên `CF_HTML`, khóa code block, URL, đường dẫn, part number `R760xs`/`ME5024`/`XGS3100`, IP/CIDR, viết tắt `NAS`/`VLAN`/`RAID`, và tự mở Diff Popup nếu HTML quá phức tạp).
+- **Nhỏ gọn.** Bộ cài `2.3 MB` (`<= 4 MB`), lõi `viet-engine` `#![forbid(unsafe_code)]`, giao diện 100% Win32 Native.
 - **Dữ liệu nằm trên máy bạn.** VNKR bỏ qua ô mật khẩu, không đọc và không ghi log nội dung ở đó. Cấu hình và log chẩn đoán (tắt mặc định) chỉ lưu trong `%LOCALAPPDATA%\VNKR`.
 
 ---
@@ -31,19 +33,20 @@
 
 | Tệp | Dùng cho |
 |---|---|
-| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`1.9 MB`), có giao diện đồ họa và chế độ dòng lệnh |
+| [`VNKR-Setup.exe`](https://github.com/MTfixbug/VNKR/releases/latest) | Bộ cài đơn tệp (`2.3 MB`), có giao diện đồ họa và chế độ dòng lệnh |
+| [`SHA256SUMS.txt`](https://github.com/MTfixbug/VNKR/releases/latest) | Mã băm SHA-256 để đối chiếu file vừa tải |
 
 Chỉ tải từ trang [Releases](https://github.com/MTfixbug/VNKR/releases) của repo này.
 
 **Yêu cầu:** Windows 11 (64-bit). Cần quyền Administrator một lần để đăng ký bộ gõ vào hệ thống.
 
-**Kiểm tra file tải về (`v1.8.0`):**
+**Kiểm tra file tải về (`v1.9.0`):**
 
 ```powershell
 Get-FileHash .\VNKR-Setup.exe -Algorithm SHA256
 ```
 
-SHA256 chính thức của `VNKR-Setup.exe` (`v1.8.0`, `2,042,368 bytes`): `BB23E5187DF37EDBA1E98CCD7435C9FFB41DF6A05DB66C99CEAD95F8EC1F1D50`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
+SHA256 chính thức của `VNKR-Setup.exe` (`v1.9.0`, `2,412,032 bytes`): `AE6F76083DBD3F6EB3F396E38AFAD65F37938B2F0263779D6FB746A9D41D5B4E`. Bạn cũng tự build được từ mã nguồn, xem [Build từ source](#build-từ-source).
 
 > **Windows SmartScreen cảnh báo "unknown publisher"?** File phát hành hiện chưa gắn chữ ký số. Sau khi đối chiếu mã băm khớp, chọn *More info*, rồi *Run anyway*.
 
@@ -171,12 +174,17 @@ Gõ cùng các chuỗi phím dưới đây vào Notepad, VS Code hoặc Chrome b
 Mọi tùy chọn đổi được trong cửa sổ Cài đặt (nháy đúp biểu tượng khay hệ thống). Tệp cấu hình nằm ở `%LOCALAPPDATA%\VNKR\config.toml`, thay đổi có hiệu lực ngay, không cần khởi động lại.
 
 ```toml
+default_mode = "Vi"              # "Vi" (mặc định) hoặc "En"
 toggle_hotkey = "CtrlShift"      # "CtrlShift", "AltZ" hoặc "AltGrave"
+proofread_hotkey = "CtrlAltV"    # "CtrlAltV", "CtrlAltS", "AltShiftV" hoặc "Disabled"
 modern_orthography = false       # true: hoà, thuý. false: hòa, thúy
 auto_switch = true               # tự chuyển sang English khi gõ 2 từ Anh liên tiếp
 
 [per_app]
 "code.exe" = "En"
+
+[per_title]
+"SSH Console" = "En"
 
 [per_site]
 "github.com" = "En"
@@ -204,7 +212,7 @@ Danh sách đầy đủ các khóa nằm trong [docs/TECHNICAL.md](docs/TECHNICA
 | Chữ nhảy loạn, mất ký tự | Hai bộ gõ chạy cùng lúc | Thoát UniKey, EVKey và tắt khởi động cùng Windows của chúng |
 | Từ tiếng Anh bị thêm dấu | Từ không nằm trong danh sách bảo vệ | Bấm `Esc` trước khi gõ Space để lấy lại phím gốc. Với ứng dụng hoặc website gõ nhiều tiếng Anh, đặt `En` trong `[per_app]` hoặc `[per_site]` |
 | `w` đầu từ ra `ư` | Tùy chọn `w_to_u_horn` bật mặc định | Tắt trong Cài đặt, Nâng cao, **Gõ w đứng đầu ra ư** |
-| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_8_0.dll` |
+| App mở từ trước chưa nhận bản mới | App đang giữ DLL phiên bản cũ trong bộ nhớ | Thoát hẳn app (hoặc khởi động lại máy) để nạp `vnkr_tsf_1_9_0.dll` |
 | `Alt + Z` không đổi sang English | `NVIDIA App` hoặc phần mềm overlay khác đang chiếm tổ hợp `Alt + Z` toàn hệ thống | Đổi phím tắt overlay trong NVIDIA App, hoặc chọn `Ctrl + Shift` / ``Alt + ` `` trong Cài đặt |
 | Cần gửi log khi báo lỗi | | Bật Nâng cao, **Ghi log chẩn đoán**, tái hiện lỗi, rồi đính kèm `diagnostic.log` vào issue |
 
@@ -239,7 +247,7 @@ Yêu cầu Rust (`x86_64-pc-windows-gnu`) và w64devkit.
 
 ```powershell
 . .\scripts\env.ps1                          # nạp Rust và MinGW
-cargo test --workspace --release             # chạy toàn bộ test (105/105)
+cargo test --workspace --release             # chạy toàn bộ test (127/127)
 cargo clippy --workspace --all-targets -- -D warnings
 .\scripts\build-installer.ps1                # tạo dist\VNKR-Setup.exe
 ```

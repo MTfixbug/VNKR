@@ -22,6 +22,9 @@ pub const GUID_PRESERVEDKEY_ALT_Z: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9
 /// TSF preserved key GUID for `Alt + \`` toggle (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E606}`).
 pub const GUID_PRESERVEDKEY_ALT_GRAVE: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d2e_5c1a8f40e606);
 
+/// TSF preserved key GUID for Selection Proofread hotkey (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E607}`).
+pub const GUID_PRESERVEDKEY_PROOFREAD: GUID = GUID::from_u128(0xa4c8e210_6f3b_4b91_9d2e_5c1a8f40e607);
+
 /// Vietnamese language identifier (`vi-VN`).
 pub const LANGID_VIETNAMESE: u16 = 0x042A;
 
@@ -29,6 +32,10 @@ pub const IME_DISPLAY_NAME: &str = "VNKR";
 
 /// Custom message posted to `vnkr-tray` (`wParam = 1` for Vi, `0` for En).
 pub const WM_APP_MODE_CHANGED: u32 = WM_APP + 101;
+/// Request `vnkr-tray` to execute safe 6-layer clipboard fallback proofread on a worker thread.
+pub const WM_APP_RUN_PROOFREAD: u32 = WM_APP + 104;
+/// Notify `vnkr-tray` to display a lightweight toast (`lParam = 1`: fixed `wParam` errors, `lParam = 2`: unchanged).
+pub const WM_APP_PROOFREAD_TOAST: u32 = WM_APP + 105;
 
 pub const TRAY_WINDOW_CLASS: &str = "VNKRTrayClass";
 
