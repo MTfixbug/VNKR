@@ -1,4 +1,4 @@
-# Tài liệu Kỹ thuật VNKR (`1.9.0`)
+# Tài liệu Kỹ thuật VNKR (`1.9.1`)
 
 Tài liệu tham chiếu kiến trúc nội bộ, cấu trúc mã nguồn, COM/TSF interfaces, cấu hình Registry và thông số đóng gói cho **VNKR** (*Vietnam Keyboard Rust*, tác giả: **Phùng Tấn Phúc**).
 
@@ -80,7 +80,8 @@ VNKR/
     │   ├── build.rs                   # Biên dịch resource (.rc + manifest PerMonitorV2) qua windres
     │   ├── viet-tray.rc / .manifest
     │   └── src/
-    │       ├── main.rs                # System Tray icon V/E, menu, thông báo cập nhật, Named Mutex, ConfigReload Event, WM_APP_RUN_PROOFREAD
+    │       ├── main.rs                # System Tray icon V/E (click trái đổi V↔E, click đúp mở Cài đặt), menu, cập nhật, ConfigReload Event
+    │       ├── tip_profile.rs         # Đăng ký bền vững VNKR vào WinUserLanguageList, Set-WinDefaultInputMethodOverride & ActivateProfile
     │       ├── proofread_runner.rs    # Safe Clipboard Fallback 6 tầng (IS_PROOFREADING, wait modifiers 300ms, RAII snapshot, CF_HTML)
     │       ├── diff_popup.rs          # Native Win32 Toast (non-activating) & Diff Popup cho CF_HTML phức tạp
     │       ├── updater.rs             # Kiểm tra GitHub Releases API & tải bộ cài HTTPS qua WinHTTP
@@ -180,16 +181,16 @@ VNKR/
 | `[macros]` | `Table<key, value>` | `{}` | Bảng từ gõ tắt (hỗ trợ đa dòng `\n` và đường dẫn Windows) |
 
 ### 5.2 Tệp cài đặt & Khóa Registry
-- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_8_0.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
+- **Thư mục cài đặt (`C:\Program Files\VNKR\`):** `vnkr_tsf_1_9_1.dll`, `vnkr-tray.exe`, `VNKR-Uninstall.exe`, `logo.ico`.
 - **Registry:**
-  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_8_0.dll` (`ThreadingModel = Apartment`).
+  - `HKLM\SOFTWARE\Classes\CLSID\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}\InProcServer32` → `C:\Program Files\VNKR\vnkr_tsf_1_9_1.dll` (`ThreadingModel = Apartment`).
   - `HKLM\SOFTWARE\Microsoft\CTF\TIP\{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}` → LanguageProfile `0x0000042A` (`{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}`) và các TSF categories.
   - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VNKR` → metadata cài đặt và gỡ cài đặt trong Settings Windows.
   - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`VNKR`) → tự khởi động khay hệ thống khi bật `auto_start`.
 
 ---
 
-## 6. Build, Kiểm thử & Checksum bản `1.8.0`
+## 6. Build, Kiểm thử & Checksum bản `1.9.1`
 
 ```powershell
 . .\scripts\env.ps1
@@ -199,18 +200,21 @@ cargo test --release -p viet-engine --test bench_15_criteria -- --nocapture
 .\scripts\build-installer.ps1
 ```
 
-- **Kết quả kiểm thử (`1.8.0`):** `105 passed; 0 failed` (`viet-config`: 24, `viet-engine` unit: 21, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `v1_7_smart_predict`: 4, `v1_8_vni_and_predict`: 3, `viet-setup`: 4, `viet-tray`: 8, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
+- **Kết quả kiểm thử (`1.9.1`):** `127 passed; 0 failed` (`viet-config`: 27, `viet-engine` unit: 28, `bench_15_criteria`: 1, `cc_review_qa`: 2, `corpus_en_vi`: 5, `heavy_qa`: 6, `v1_5_1_torture`: 9, `v1_5_regressions`: 6, `v1_7_smart_predict`: 4, `v1_8_vni_and_predict`: 3, `v1_9_adversarial`: 7, `v1_9_master_suite`: 5, `viet-setup`: 4, `viet-tray`: 8, `viet-tsf`: 12); `clippy -D warnings` sạch (`0` lỗi).
 - **Bảo mật & giới hạn đọc cấu hình:** `MAX_CONFIG_BYTES = 262_144` (256 KB), `sha256_hex` FIPS 180-4 bắt buộc đối chiếu `SHA256SUMS.txt` khi tự cập nhật qua WinHTTP (TLS 1.2/1.3, tải vào `%LOCALAPPDATA%\VNKR\updates`), `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 
-| Tệp (`1.8.0`) | Kích thước | SHA256 |
+| Tệp (`1.9.1`) | Kích thước | SHA256 |
 |---|---|---|
-| `dist\VNKR-Setup.exe` | `2,042,368 bytes` (`1.95 MB`) | `BB23E5187DF37EDBA1E98CCD7435C9FFB41DF6A05DB66C99CEAD95F8EC1F1D50` |
-| `vnkr_tsf_1_8_0.dll` | `607,232 bytes` | `C1808BE4C078626A93EA259F3E752514765979DB058EE321710CDB3E6A51E741` |
-| `vnkr-tray.exe` | `643,072 bytes` | `C4A1E1147DE2D430A1DBE77CFA9BC627C6B384502F8FE88C33E3372C76AF79BA` |
+| `dist\VNKR-Setup.exe` | `2,482,176 bytes` (`2.37 MB`) | `CEFA3527066AE003E5B15318CF1E6D7DA0A9ACD84CFEB1AC6F2A776053E57BCD` |
+| `vnkr_tsf_1_9_1.dll` | `758,784 bytes` | `ACAA65D84057C821A45BB936170E2ACA1C32EE140D89CA81B84BF4E0381070E1` |
+| `vnkr-tray.exe` | `926,720 bytes` | `040F1DAC0A91CE8F2CBB0776DCD9F0F5991C0EE8183DD5D6C5F8D8D197B22926` |
 
 ---
 
 ## 7. Lịch sử phiên bản
+
+- **1.9.1:** Sửa lỗi mất VNKR khỏi `Win + Space` và không chuyển được sang tiếng Việt trên Windows 11: bổ sung `viet-tray/src/tip_profile.rs` và cập nhật `viet-setup/src/ops.rs` ghi bền vững vào `WinUserLanguageList` (`vi`, gỡ `042A:0000042A`, giữ nguyên ngôn ngữ hiển thị Windows) + `Set-WinDefaultInputMethodOverride` + `ITfInputProcessorProfileMgr::ActivateProfile`; click trái icon khay đổi nhanh `V ↔ E` (click đúp mở Cài đặt), thêm menu `Chuyển sang Tiếng Việt (V) / English (E)` và `Kích hoạt bàn phím VNKR (vi-VN)`; đồng bộ `default_mode` khi `reload_config_if_needed` trong `viet-tsf` và bổ sung `` '`' `` vào `starts_token`.
+- **1.9.0:** Mặc định khởi tạo `Vi`, từ điển FST song ngữ 5,069 từ Anh/IT + bigram giải nhập nhằng, TSF Lookback, Bôi đen sửa chính tả (`Ctrl + Alt + V`) với pipeline clipboard 6 tầng bảo toàn `CF_HTML`, `learned_whitelist.toml`, bộ test đối kháng & master suite.
 
 - **1.8.0:** Thêm kiểu gõ **VNI** (`InputMethod::Vni`, `1–5/0/6/7/8/9`, hoàn nguyên gõ lặp số, IT Shield & lùi sửa dấu VNI) + nút chọn **Telex | VNI** trong Cài đặt; sửa lỗi `OnCompositionTerminated` trong `viet-tsf` làm mất ngữ cảnh `recent_words` khi `smart_predict` bật; nâng cấp sửa lỗi gõ nhanh (`cias` → `cái`, tự thêm dấu thanh vần khép `khăc` → `khắc`, `đươc` → `được`), mở rộng từ điển/bigram & ưu tiên khoảng cách phím QWERTY (`điểm yêu` → `điểm yếu`, `gõi` → `gõ`, `phỉa` → `phải`); bổ sung giấy phép MIT (`LICENSE`) và GitHub Actions CI (`.github/workflows/ci.yml`) sẵn sàng cho SignPath Foundation.
 - **1.7.1:** Chặn mũ `â/ê/ô` và nét gạch `đ` nhảy qua phụ âm không phải tiếng Việt (`everyone` không bị biến thành `êvêryon`, `decide`/`download` giữ nguyên từ khi gõ trực tiếp); sửa gõ nhanh lặp 3 nguyên âm và đảo cặp nguyên âm (`raaast` → `rất`, `khooong` → `không`, `haocwj` → `hoặc`); mở rộng `smart_predict` (`viếc` → `viết`, từ điển/bigram VN + Anh); thêm tùy chọn bỏ qua phiên bản cập nhật (`skipped_version`); siết `replay_key` giữ nguyên trạng thái `Ctrl` khi đang giữ phím trên `Ctrl+A`.

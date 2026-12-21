@@ -7,13 +7,14 @@ mod diff_popup;
 mod format;
 mod proofread_runner;
 mod settings_ui;
+mod tip_profile;
 mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
-use viet_config::{AppConfig, InputMethod, CONFIG_RELOAD_EVENT_NAME};
+use viet_config::{AppConfig, ConfigLang, InputMethod, CONFIG_RELOAD_EVENT_NAME};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
@@ -60,6 +61,8 @@ const ID_MENU_EXIT: usize = 2003;
 const ID_MENU_CHECK_UPDATE: usize = 2004;
 const ID_MENU_INSTALL_UPDATE: usize = 2005;
 const ID_MENU_SKIP_UPDATE: usize = 2006;
+const ID_MENU_TOGGLE_MODE: usize = 2007;
+const ID_MENU_ACTIVATE_TIP: usize = 2008;
 
 const TIMER_RESET_RELOAD_EVENT: usize = 3001;
 const TIMER_UPDATE_INITIAL: usize = 3002;
@@ -72,6 +75,7 @@ static BADGE_VI_ICON: AtomicIsize = AtomicIsize::new(0);
 static BADGE_EN_ICON: AtomicIsize = AtomicIsize::new(0);
 static RELOAD_EVENT_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static CURRENT_MODE_VI: AtomicBool = AtomicBool::new(true);
 static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static PENDING_UPDATE: Mutex<Option<updater::ReleaseInfo>> = Mutex::new(None);
@@ -469,10 +473,35 @@ pub fn signal_config_reload() {
     }
 }
 
+fn set_mode_from_tray(hwnd: HWND, mode_vi: bool) {
+    CURRENT_MODE_VI.store(mode_vi, Ordering::Relaxed);
+    let mut cfg = AppConfig::load_or_create_default();
+    cfg.default_mode = if mode_vi {
+        ConfigLang::Vi
+    } else {
+        ConfigLang::En
+    };
+    let _ = cfg.save_to(&viet_config::config_path());
+    signal_config_reload();
+    update_tray_icon(hwnd, NIM_MODIFY, mode_vi);
+    if mode_vi {
+        std::thread::spawn(|| {
+            tip_profile::ensure_vnkr_profile_registered_and_active(true);
+        });
+    }
+}
+
 fn show_context_menu(hwnd: HWND) {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
+    let is_vi = CURRENT_MODE_VI.load(Ordering::Relaxed);
+    let m_toggle = to_wide_nul(if is_vi {
+        "Chuyển sang English (E)"
+    } else {
+        "Chuyển sang Tiếng Việt (V)"
+    });
+    let m_activate = to_wide_nul("Kích hoạt bàn phím VNKR (vi-VN)");
     let pending_ver = PENDING_UPDATE
         .lock()
         .ok()
@@ -489,6 +518,19 @@ fn show_context_menu(hwnd: HWND) {
     let m_exit = to_wide_nul("Thoát");
 
     unsafe {
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_MENU_TOGGLE_MODE,
+            PCWSTR(m_toggle.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_MENU_ACTIVATE_TIP,
+            PCWSTR(m_activate.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if let Some(lbl_w) = &m_update_ready {
             let _ = AppendMenuW(
                 menu,
@@ -542,7 +584,10 @@ unsafe extern "system" fn tray_wnd_proc(
     match msg {
         WM_TRAY_ICON => {
             let ev = (lparam.0 as u32) & 0xFFFF;
-            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+            if ev == WM_LBUTTONUP {
+                let next_vi = !CURRENT_MODE_VI.load(Ordering::Relaxed);
+                set_mode_from_tray(hwnd, next_vi);
+            } else if ev == WM_LBUTTONDBLCLK {
                 let icon = HICON(WINDOW_ICON_HANDLE.load(Ordering::Relaxed) as *mut _);
                 settings_ui::show_settings_window(icon);
             } else if ev == WM_RBUTTONUP {
@@ -554,6 +599,7 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_APP_MODE_CHANGED => {
             let is_vi = wparam.0 != 0;
+            CURRENT_MODE_VI.store(is_vi, Ordering::Relaxed);
             update_tray_icon(hwnd, NIM_MODIFY, is_vi);
             LRESULT(0)
         }
@@ -650,6 +696,18 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             match id {
+                ID_MENU_TOGGLE_MODE => {
+                    let next_vi = !CURRENT_MODE_VI.load(Ordering::Relaxed);
+                    set_mode_from_tray(hwnd, next_vi);
+                }
+                ID_MENU_ACTIVATE_TIP => {
+                    set_mode_from_tray(hwnd, true);
+                    show_tray_notification(
+                        hwnd,
+                        "VNKR",
+                        "Đã đăng ký và kích hoạt bàn phím VNKR (vi-VN).",
+                    );
+                }
                 ID_MENU_INSTALL_UPDATE => prompt_and_install_update(hwnd),
                 ID_MENU_SKIP_UPDATE => skip_pending_update(),
                 ID_MENU_SETTINGS => {
@@ -747,7 +805,14 @@ fn main() {
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_RUN_PROOFREAD, MSGFLT_ALLOW, None);
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_PROOFREAD_TOAST, MSGFLT_ALLOW, None);
         }
-        update_tray_icon(hwnd, NIM_ADD, cfg.enabled && cfg.default_mode == viet_config::ConfigLang::Vi);
+        let initial_vi = cfg.enabled && cfg.default_mode == ConfigLang::Vi;
+        CURRENT_MODE_VI.store(initial_vi, Ordering::Relaxed);
+        update_tray_icon(hwnd, NIM_ADD, initial_vi);
+        if cfg.enabled {
+            std::thread::spawn(move || {
+                tip_profile::ensure_vnkr_profile_registered_and_active(initial_vi);
+            });
+        }
         if cfg.auto_check_update {
             unsafe {
                 let _ = SetTimer(hwnd, TIMER_UPDATE_INITIAL, UPDATE_INITIAL_DELAY_MS, None);

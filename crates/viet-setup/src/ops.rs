@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOS
 include!(concat!(env!("OUT_DIR"), "/payloads.rs"));
 
 pub const APP_NAME: &str = "VNKR";
-pub const APP_VERSION: &str = "1.9.0";
+pub const APP_VERSION: &str = "1.9.1";
 pub const CLSID_STR: &str = "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E601}";
 pub const PROFILE_GUID_STR: &str = "{A4C8E210-6F3B-4B91-9D2E-5C1A8F40E602}";
 const LEGACY_CLSID_STR: &str = "{9B4F2C1A-7E83-4D59-A6C1-3F2B8D90E101}";
@@ -39,13 +39,46 @@ extern "system" {
 }
 
 fn ensure_vnkr_tip_installed() {
-    // 1. Uninstall bare legacy Vietnamese layout 042A:0000042A so password fields never get number-row diacritics.
-    let legacy_vi_w = to_wide_nul("042A:0000042A");
-    // 2. Bind HKCU\Keyboard Layout\Substitutes "0000042a" -> "00000409" (US QWERTY).
+    let tip_str = format!("042A:{CLSID_STR}{PROFILE_GUID_STR}");
+    // 1. Bind HKCU\Keyboard Layout\Substitutes "0000042a" -> "00000409" (US QWERTY).
     let _ = reg_set_sz(HKEY_CURRENT_USER, KEYBOARD_SUBSTITUTES_SUBKEY, Some("0000042a"), "00000409");
     let _ = reg_set_sz(HKEY_CURRENT_USER, KEYBOARD_SUBSTITUTES_SUBKEY, Some("0000042A"), "00000409");
-    // 3. Install & enable VNKR TSF TIP in the current user's language profile.
-    let tip_w = to_wide_nul(&format!("042A:{CLSID_STR}{PROFILE_GUID_STR}"));
+    // 2. Persist VNKR TIP in Windows 11 WinUserLanguageList (without switching Display Language) & set as default IME.
+    let ps_script = format!(
+        "$tip = '{tip_str}'; \
+         $list = Get-WinUserLanguageList; \
+         $vi = $list | Where-Object {{ $_.LanguageTag -ieq 'vi' -or $_.LanguageTag -ieq 'vi-VN' }} | Select-Object -First 1; \
+         if (-not $vi) {{ $vi = (New-WinUserLanguageList 'vi-VN')[0] }}; \
+         $tips = New-Object 'System.Collections.Generic.List[string]'; \
+         $tips.Add($tip); \
+         foreach ($t in $vi.InputMethodTips) {{ \
+           if ($t -ine $tip -and $t -ine '042A:0000042A') {{ $tips.Add($t) }} \
+         }}; \
+         $vi.InputMethodTips.Clear(); \
+         foreach ($t in $tips) {{ $vi.InputMethodTips.Add($t) }}; \
+         $final = New-Object 'System.Collections.Generic.List[Microsoft.InternationalSettings.Commands.WinUserLanguage]'; \
+         $hasOther = $false; \
+         foreach ($l in $list) {{ \
+           if ($l.LanguageTag -ine 'vi' -and $l.LanguageTag -ine 'vi-VN') {{ $final.Add($l); $hasOther = $true }} \
+         }}; \
+         if ($hasOther) {{ $final.Add($vi) }} else {{ $final.Insert(0, $vi) }}; \
+         Set-WinUserLanguageList $final -Force; \
+         Set-WinDefaultInputMethodOverride -InputTip $tip"
+    );
+    let _ = run_hidden(
+        &PathBuf::from("powershell.exe"),
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &ps_script,
+        ],
+    );
+    // 3. Uninstall bare legacy Vietnamese layout 042A:0000042A & install/enable VNKR TSF TIP.
+    let legacy_vi_w = to_wide_nul("042A:0000042A");
+    let tip_w = to_wide_nul(&tip_str);
     unsafe {
         let _ = InstallLayoutOrTip(legacy_vi_w.as_ptr(), ILOT_UNINSTALL);
         let _ = InstallLayoutOrTip(tip_w.as_ptr(), 0);
@@ -53,10 +86,40 @@ fn ensure_vnkr_tip_installed() {
 }
 
 fn uninstall_vnkr_tip() {
-    let tip_w = to_wide_nul(&format!("042A:{CLSID_STR}{PROFILE_GUID_STR}"));
+    let tip_str = format!("042A:{CLSID_STR}{PROFILE_GUID_STR}");
+    let tip_w = to_wide_nul(&tip_str);
     unsafe {
         let _ = InstallLayoutOrTip(tip_w.as_ptr(), ILOT_UNINSTALL);
     }
+    let ps_script = format!(
+        "$tip = '{tip_str}'; \
+         $cur = Get-WinDefaultInputMethodOverride -ErrorAction SilentlyContinue; \
+         if ($cur -and $cur.InputMethodTip -ieq $tip) {{ \
+           Remove-ItemProperty -Path 'HKCU:\\Control Panel\\International\\User Profile' -Name 'InputMethodOverride' -ErrorAction SilentlyContinue \
+         }}; \
+         $list = Get-WinUserLanguageList; \
+         $newList = New-Object 'System.Collections.Generic.List[Microsoft.InternationalSettings.Commands.WinUserLanguage]'; \
+         foreach ($l in $list) {{ \
+           $keep = New-Object 'System.Collections.Generic.List[string]'; \
+           foreach ($t in $l.InputMethodTips) {{ if ($t -ine $tip) {{ $keep.Add($t) }} }}; \
+           $l.InputMethodTips.Clear(); \
+           foreach ($t in $keep) {{ $l.InputMethodTips.Add($t) }}; \
+           if ($l.InputMethodTips.Count -gt 0) {{ $newList.Add($l) }} \
+         }}; \
+         if ($newList.Count -eq 0) {{ $newList = New-WinUserLanguageList 'en-US' }}; \
+         Set-WinUserLanguageList $newList -Force"
+    );
+    let _ = run_hidden(
+        &PathBuf::from("powershell.exe"),
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &ps_script,
+        ],
+    );
 }
 
 pub fn tsf_dll_filename() -> String {
@@ -764,6 +827,6 @@ mod tests {
 
     #[test]
     fn tsf_dll_filename_matches_version() {
-        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_9_0.dll");
+        assert_eq!(tsf_dll_filename(), "vnkr_tsf_1_9_1.dll");
     }
 }

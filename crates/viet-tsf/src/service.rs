@@ -300,13 +300,15 @@ impl ServiceState {
         self.start_instant.elapsed().as_millis() as u64
     }
 
-    fn reload_config_if_needed(&mut self, force: bool) {
+    fn reload_config_if_needed(&mut self, force: bool) -> Option<LangMode> {
         let now = self.now_ms();
         if !force && now.saturating_sub(self.last_reload_ms) < 2_000 {
-            return;
+            return None;
         }
         self.last_reload_ms = now;
+        let mut changed_mode = None;
         if let Some(new_cfg) = poll_config_reload(&mut self.config_watcher) {
+            let prev_mode = self.engine.mode();
             let eng_cfg = to_engine_config(&new_cfg);
             self.logger.set_enabled(new_cfg.diagnostic_log);
             self.engine.set_config(eng_cfg);
@@ -316,12 +318,19 @@ impl ServiceState {
                 self.last_window_title.as_deref(),
             ) {
                 self.engine.set_mode(to_lang_mode(lang));
+            } else if new_cfg.default_mode != self.app_config.default_mode || force {
+                self.engine.set_mode(to_lang_mode(new_cfg.default_mode));
             }
             self.app_config = new_cfg;
+            let next_mode = self.engine.mode();
+            if next_mode != prev_mode {
+                changed_mode = Some(next_mode);
+            }
         }
         if let Some(wl) = self.whitelist_watcher.reload_if_changed() {
             self.engine.set_learned_whitelist(wl.words);
         }
+        changed_mode
     }
 
     fn apply_focus_context(&mut self) {
@@ -1084,9 +1093,17 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                 return Ok(FALSE);
             }
 
-            let (enabled, client_id, has_raw, has_undo, hotkey_triggered, need_sync_pk) = {
+            let (
+                enabled,
+                client_id,
+                has_raw,
+                has_undo,
+                hotkey_triggered,
+                need_sync_pk,
+                reloaded_mode,
+            ) = {
                 let mut st = self.state.borrow_mut();
-                st.reload_config_if_needed(false);
+                let reloaded_mode = st.reload_config_if_needed(false);
                 let hk = st.app_config.toggle_hotkey;
                 let pr_hk = st.app_config.proofread_hotkey;
                 let shift_down = is_key_down_vk(VK_SHIFT.0 as i32)
@@ -1107,8 +1124,12 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     st.engine.has_pending_undo(),
                     triggered,
                     need_sync,
+                    reloaded_mode,
                 )
             };
+            if let Some(new_mode) = reloaded_mode {
+                self.sync_mode_ui(new_mode);
+            }
             if need_sync_pk {
                 self.sync_preserved_key(false);
             }
@@ -1200,7 +1221,10 @@ impl ITfKeyEventSink_Impl for VietTextService_Impl {
                     }
                     let starts_token = ch.is_ascii_alphabetic()
                         || ch.is_ascii_digit()
-                        || matches!(ch, '/' | '\\' | '~' | '@' | '-' | '.' | '_' | '$' | '#');
+                        || matches!(
+                            ch,
+                            '/' | '\\' | '~' | '@' | '-' | '.' | '_' | '$' | '#' | '`'
+                        );
                     if starts_token || (ch.is_ascii_graphic() && is_legacy_vi_layout_active()) {
                         return Ok(TRUE);
                     }
